@@ -75,3 +75,14 @@ async def test_command_line_agents_are_refused(env, monkeypatch):  # noqa: F811
 
     with ep.tool_limit([]), pytest.raises(RuntimeError, match="command-line"):
         await orchestrator._resolve_executor_for_request(agent, 10, object())
+
+
+async def test_the_model_is_told_about_the_limits(env):  # noqa: F811
+    """A small model otherwise claims to have done what it has no tool for."""
+    agent = await env.agent()
+    last = lambda: env.main.requests[-1]["messages"][-1]["content"]  # noqa: E731
+    with chat._turn_options(ChatRequest(agent_id="a", message="x", tool_allowlist=[], input_mode="voice")):
+        await stream(agent)
+    assert "Never say that you did it" in last() and "read aloud" in last()
+    await stream(agent)
+    assert "Never say that you did it" not in last() and "read aloud" not in last()
