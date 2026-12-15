@@ -22,6 +22,17 @@ MEMORY_TOOL_IDS = {"save_memory", "search_memory", "memory_update", "memory_forg
 def create_memory_tools(agent_id: str):
     """Return memory tools bound to a specific agent."""
 
+    async def _changeable(db, memory_id: str):
+        """(memory, None) if this agent may change it, else (None, reason)."""
+        from app.core.memory_service import memory_service
+
+        memory = await memory_service.find_own(db, agent_id, memory_id.strip())
+        if memory is None:
+            return None, f"Memory {memory_id} is not one of your own memories."
+        if memory.is_critical:
+            return None, "That memory is marked critical. Only the user can change it."
+        return memory, None
+
     @tool
     async def save_memory(content: str, importance: float = 0.7, tier: str = "recall") -> str:
         """Save important information to your long-term memory for future conversations.
@@ -96,9 +107,10 @@ def create_memory_tools(agent_id: str):
 
         try:
             async with async_session_factory() as db:
-                updated = await memory_service.update_content(db, memory_id, new_content)
-                if not updated:
-                    return f"Memory {memory_id} not found."
+                memory, refusal = await _changeable(db, memory_id)
+                if refusal:
+                    return refusal
+                await memory_service.update_content(db, memory.id, new_content)
                 await db.commit()
             return f"Updated memory {memory_id[:8]}: {new_content[:80]}"
         except Exception as e:
@@ -117,9 +129,10 @@ def create_memory_tools(agent_id: str):
 
         try:
             async with async_session_factory() as db:
-                forgotten = await memory_service.forget(db, memory_id, reason)
-                if not forgotten:
-                    return f"Memory {memory_id} not found."
+                memory, refusal = await _changeable(db, memory_id)
+                if refusal:
+                    return refusal
+                await memory_service.forget(db, memory.id, reason)
                 await db.commit()
             return f"Forgot memory {memory_id[:8]}: {reason}"
         except Exception as e:
@@ -142,9 +155,10 @@ def create_memory_tools(agent_id: str):
 
         try:
             async with async_session_factory() as db:
-                promoted = await memory_service.promote(db, memory_id, MemoryTier(target_tier))
-                if not promoted:
-                    return f"Memory {memory_id} not found."
+                memory, refusal = await _changeable(db, memory_id)
+                if refusal:
+                    return refusal
+                await memory_service.promote(db, memory.id, MemoryTier(target_tier))
                 await db.commit()
             return f"Moved memory {memory_id[:8]} to {target_tier} tier."
         except Exception as e:

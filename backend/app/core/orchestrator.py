@@ -108,15 +108,37 @@ def _get_llm_retry() -> RetryConfig:
 
 
 async def _fetch_memory_context(agent_id: str, query: str, db: AsyncSession) -> str:
-    """Return a formatted string of core memories + recall search results + project context."""
+    """Return a formatted string of critical, core, recalled and project memories."""
+    from app.core.memory_service import memory_service
+
+    # Fetched first and on its own: a failure below must not lose these, and a
+    # failure here must not go unnoticed by the model.
+    critical_ids: set[str] = set()
+    critical_section = ""
     try:
-        from app.core.memory_service import memory_service
+        from app.core.project_memory_service import get_active_project
+
+        async with db.begin_nested():  # an error here must not undo the saved message
+            project_id = await get_active_project(db, agent_id)
+            critical = await memory_service.get_critical(db, agent_id, project_id)
+        critical_ids = {m.id for m in critical}
+        if critical:
+            critical_section = "Critical facts, always take these into account:\n" + "\n".join(
+                f"- {m.content}" for m in critical
+            )
+    except Exception:
+        logger.exception("Critical memories could not be loaded for agent %s", agent_id)
+        critical_section = "The user's critical facts (such as allergies) could not be loaded. Say so if one could matter."
+
+    try:
 
         # Run core memory fetch + recall search sequentially (same db session — no concurrent ops)
         core_memories = await memory_service.get_core_memories(db, agent_id)
         memories = await memory_service.search(db, query=query, agent_id=agent_id, limit=5, include_shared=True)
 
-        sections: list[str] = []
+        core_memories = [m for m in core_memories if m.id not in critical_ids]
+        memories = [m for m in memories if m.id not in critical_ids]
+        sections: list[str] = [critical_section] if critical_section else []
 
         # Check for active project and fetch project context
         try:
@@ -138,8 +160,8 @@ async def _fetch_memory_context(agent_id: str, query: str, db: AsyncSession) -> 
 
         return "\n\n".join(sections)
     except Exception as e:
-        logger.debug(f"Memory fetch failed: {e}")
-        return ""
+        logger.warning("Memory fetch failed: %s", e)
+        return critical_section
 
 
 async def _release_connection(db: AsyncSession | None) -> None:

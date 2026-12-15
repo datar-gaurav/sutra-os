@@ -6,7 +6,8 @@ import math
 import re
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.orm import defer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.execution_profile import agents_are_private, profile_scope
@@ -49,6 +50,10 @@ _STOPWORDS = frozenset(
 )
 
 
+CRITICAL_MAX_CHARS = 400
+_MERGE_BATCH = 20  # memories summarized together
+
+
 def _keywords(text: str) -> set[str]:
     words = set()
     for w in re.findall(r"[a-z0-9]+(?:'[a-z]+)?", text.lower()):
@@ -68,11 +73,31 @@ def _keyword_score(query: str, content: str) -> float:
     return len(qwords & _keywords(content)) / len(qwords)
 
 
+_KEYWORD_WEIGHT = 0.5  # a full keyword match adds half the gap between average and best similarity
+
+
+def _keyword_scores(query: str, memories: list[Memory]) -> dict[str, float]:
+    """Like ``_keyword_score``, but words few memories contain count for more."""
+    qwords = _keywords(query)
+    if not qwords:
+        return {m.id: 0.0 for m in memories}
+    words = {m.id: qwords & _keywords(m.content) for m in memories}
+    weight = {
+        w: math.log(1 + len(memories) / (1 + sum(w in found for found in words.values()))) for w in qwords
+    }
+    total = sum(weight.values())
+    return {mid: sum(weight[w] for w in found) / total for mid, found in words.items()}
+
+
 async def score_memories(
     db: AsyncSession, query: str, memories: list[Memory]
 ) -> list[tuple[float, Memory]]:
-    """Score by meaning where a comparable vector exists, by keywords otherwise."""
-    query_vec = await embedding_service.aembed(query, kind="query")
+    """Score by meaning and keywords together, or by keywords if there are no vectors.
+
+    Callers pass only memories the agent may read; scoring never adds any.
+    """
+    mode = _setting("memory_search_mode", "hybrid")
+    query_vec = None if mode == "keyword" else await embedding_service.aembed(query, kind="query")
     vectors: dict[str, list[float]] = {}
     if query_vec:
         model = embedding_service.identity()
@@ -92,21 +117,24 @@ async def score_memories(
                     vectors[m.id] = vec
 
     sims = {mid: _cosine_similarity(query_vec, vec) for mid, vec in vectors.items()}
+    words = _keyword_scores(query, memories)
     # A memory saved moments ago may not have a vector yet. Place it on the same
     # scale: average for this query, up to the best match if its keywords fit.
-    middle = sorted(sims.values())[len(sims) // 2] if sims else 0.0
-    best = max(sims.values(), default=0.0)
+    middle = sum(sims.values()) / len(sims) if sims else 0.0
+    spread = max(sims.values(), default=0.0) - middle
+    weight = _KEYWORD_WEIGHT if mode == "hybrid" else 0.0
 
     scored: list[tuple[float, Memory]] = []
     for m in memories:
-        if m.id in sims:
-            # Blend: 60% similarity + 20% importance + 20% decay
-            score = 0.6 * sims[m.id] + 0.2 * m.importance_score + 0.2 * m.decay_score
-        elif sims:
-            sim = middle + (best - middle) * _keyword_score(query, m.content)
+        if sims:
+            if m.id in sims:
+                sim = sims[m.id] + weight * spread * words[m.id]
+            else:
+                sim = middle + spread * words[m.id]
+            # Blend: 60% match + 20% importance + 20% decay
             score = 0.6 * sim + 0.2 * m.importance_score + 0.2 * m.decay_score
         else:
-            score = 0.5 * _keyword_score(query, m.content) + 0.3 * m.importance_score + 0.2 * m.decay_score
+            score = 0.5 * words[m.id] + 0.3 * m.importance_score + 0.2 * m.decay_score
         scored.append((score, m))
     scored.sort(key=lambda x: x[0], reverse=True)
     return scored
@@ -121,7 +149,7 @@ def calculate_decay_score(memory: Memory) -> float:
 
     Core memories always have decay_score = 1.0.
     """
-    if memory.tier == MemoryTier.core.value:
+    if memory.tier == MemoryTier.core.value or memory.is_critical:
         return 1.0
 
     now = datetime.now(timezone.utc)
@@ -233,6 +261,62 @@ class MemoryService:
         await db.delete(memory)
         return True
 
+    # ── Critical memories ────────────────────────────────────────────────────
+
+    async def set_critical(self, db: AsyncSession, memory: Memory, critical: bool) -> Memory:
+        """Mark or unmark a memory. Only call this on the user's own request.
+
+        Raises ValueError where it couldn't be honoured: all critical memories go
+        into every prompt, so their number and length are limited.
+        """
+        if critical and not memory.is_critical:
+            if len(memory.content) > CRITICAL_MAX_CHARS:
+                raise ValueError(f"a critical memory can have at most {CRITICAL_MAX_CHARS} characters")
+            limit = _setting("memory_critical_limit", 20)
+            owner = Memory.agent_id == memory.agent_id if memory.agent_id else Memory.agent_id.is_(None)
+            count = await db.scalar(
+                select(func.count()).select_from(Memory).where(
+                    owner, Memory.is_critical.is_(True), Memory.is_deleted.is_(False)
+                )
+            )
+            if count >= limit:
+                raise ValueError(f"there are already {count} critical memories (limit {limit})")
+        memory.is_critical = critical
+        memory.decay_score = calculate_decay_score(memory)
+        await db.flush()
+        return memory
+
+    async def get_critical(
+        self, db: AsyncSession, agent_id: str, project_id: str | None = None
+    ) -> list[Memory]:
+        """Every critical memory this agent may read: its own and shared ones."""
+        in_project = Memory.project_id.is_(None)
+        if project_id:
+            in_project = or_(in_project, Memory.project_id == project_id)
+        result = await db.execute(
+            select(Memory).where(
+                or_(Memory.agent_id == agent_id, Memory.agent_id.is_(None)),
+                in_project,
+                Memory.is_critical.is_(True),
+                Memory.is_deleted.is_(False),
+            ).order_by(Memory.created_at)
+        )
+        return result.scalars().all()
+
+    async def find_own(self, db: AsyncSession, agent_id: str, ref: str) -> Memory | None:
+        """The agent's own memory with this ID, or with this unique start of at least 8 characters."""
+        if len(ref) < 8:
+            return None
+        rows = await db.execute(
+            select(Memory).where(
+                Memory.agent_id == agent_id,
+                Memory.is_deleted.is_(False),
+                Memory.id.startswith(ref, autoescape=True),
+            ).limit(2)
+        )
+        found = rows.scalars().all()
+        return found[0] if len(found) == 1 else None
+
     # ── Tier-based retrieval ─────────────────────────────────────────────────
 
     async def get_core_memories(
@@ -299,7 +383,7 @@ class MemoryService:
             stmt = stmt.where(Memory.tier == tier_val)
 
         # Pre-filter: only load recent/high-value memories (cap at 200 to avoid full-table scan)
-        stmt = stmt.order_by(Memory.decay_score.desc()).limit(200)
+        stmt = stmt.order_by(Memory.is_critical.desc(), Memory.decay_score.desc()).limit(200)
 
         result = await db.execute(stmt)
         memories = result.scalars().all()
@@ -352,118 +436,134 @@ class MemoryService:
         result = await db.execute(stmt)
         return result.scalars().all()
 
-    # ── Decay ────────────────────────────────────────────────────────────────
+    # ── Maintenance ──────────────────────────────────────────────────────────
 
-    async def update_decay_scores(self, db: AsyncSession) -> int:
-        """Recalculate decay scores for all non-core memories. Returns count updated."""
+    async def maintain(
+        self, db: AsyncSession, dry_run: bool = False, auto_delete: bool | None = None
+    ) -> dict:
+        """Update decay scores, archive faded memories and, only if enabled, merge or delete old ones.
+
+        Commits as it goes, so one failed summary loses nothing else. A dry run
+        changes nothing; its ``plan`` shows what would happen with deletion on.
+        Critical and core memories are never touched.
+        """
+        if auto_delete is None:
+            auto_delete = bool(_setting("memory_auto_delete_enabled", False))
+        now = datetime.now(timezone.utc)
+        faded = _setting("memory_consolidation_decay_threshold", 0.1)
+        merge_before = now - timedelta(days=_setting("memory_consolidation_age_days", 14))
+        delete_before = now - timedelta(days=_setting("memory_archival_delete_days", 90))
+
         result = await db.execute(
-            select(Memory).where(
+            select(Memory).options(defer(Memory.embedding)).where(
                 Memory.tier != MemoryTier.core.value,
-                Memory.is_deleted == False,
-            )
+                Memory.is_critical.is_(False),
+                Memory.is_deleted.is_(False),
+            ).order_by(Memory.created_at)
         )
         memories = result.scalars().all()
-        updated = 0
+        groups: dict[tuple[str | None, str | None], list[Memory]] = {}
+        expired: list[Memory] = []
+        decayed = 0
         for m in memories:
-            new_score = calculate_decay_score(m)
-            if abs(new_score - m.decay_score) > 0.01:
-                m.decay_score = new_score
-                updated += 1
-        if updated:
-            await db.flush()
-        return updated
+            score = calculate_decay_score(m)
+            if abs(score - m.decay_score) > 0.01:
+                decayed += 1
+                if not dry_run:
+                    m.decay_score = score
+            if m.tier == MemoryTier.recall.value and score < faded and m.created_at < merge_before:
+                # Never merge across agents or projects: each is its own scope.
+                groups.setdefault((m.agent_id, m.project_id), []).append(m)
+            elif m.tier == MemoryTier.archival.value and score < 0.01 and m.created_at < delete_before:
+                expired.append(m)
 
-    # ── Consolidation ────────────────────────────────────────────────────────
+        archive = [g[0] for g in groups.values() if len(g) == 1]
+        merges = {
+            (*scope, n): group[n:n + _MERGE_BATCH]
+            for scope, group in groups.items() if len(group) > 1
+            for n in range(0, len(group), _MERGE_BATCH)
+        }
+        report = {
+            "dry_run": dry_run,
+            "auto_delete": auto_delete,
+            "decay_updated": decayed,
+            "archived": len(archive),
+            "merged": 0,
+            "deleted": 0,
+            "skipped": 0,
+            "plan": {
+                "archive": [m.id for m in archive],
+                "merge": [
+                    {"agent_id": a, "project_id": p, "memory_ids": [m.id for m in batch]}
+                    for (a, p, _), batch in merges.items()
+                ],
+                "delete": [m.id for m in expired],
+            },
+        }
+        if dry_run:
+            return report
 
-    async def consolidate(self, db: AsyncSession) -> dict:
-        """
-        Consolidation pipeline:
-        1. Find recall memories with low decay score + old age → summarize → move to archival
-        2. Delete archival memories with very low decay score + very old
-        """
-        now = datetime.now(timezone.utc)
-        stats = {"consolidated": 0, "deleted": 0, "decay_updated": 0}
+        for m in archive:
+            m.tier = MemoryTier.archival.value
+        if auto_delete:
+            for m in expired:
+                m.is_deleted = True
+                m.deleted_reason = "expired"
+            report["deleted"] = len(expired)
+        await db.commit()
 
-        # Step 0: Update all decay scores
-        stats["decay_updated"] = await self.update_decay_scores(db)
+        if auto_delete:
+            for (agent_id, project_id, _), batch in merges.items():
+                merged = await self._merge(db, agent_id, project_id, batch)
+                report["merged"] += merged
+                report["skipped"] += len(batch) - merged
+        logger.info("Memory maintenance: %s", {k: v for k, v in report.items() if k != "plan"})
+        return report
 
-        # Step 1: Find consolidation candidates (recall tier, low decay, old)
-        consol_age = _setting("memory_consolidation_age_days", 14)
-        consol_threshold = _setting("memory_consolidation_decay_threshold", 0.1)
-        cutoff = now - timedelta(days=consol_age)
-        result = await db.execute(
-            select(Memory).where(
-                Memory.tier == MemoryTier.recall.value,
-                Memory.is_deleted == False,
-                Memory.decay_score < consol_threshold,
-                Memory.created_at < cutoff,
-            ).order_by(Memory.agent_id, Memory.created_at)
+    async def _merge(
+        self, db: AsyncSession, agent_id: str | None, project_id: str | None, batch: list[Memory]
+    ) -> int:
+        """Replace a batch with one summary. Returns how many were replaced (0 or all)."""
+        if len(batch) < 2:
+            return 0
+        before = {m.id: m.content for m in batch}
+        # Shared memories (agent_id None) count as private if any agent is.
+        private = await agents_are_private(db, [agent_id] if agent_id else None)
+        await db.commit()  # no connection is held while the model works
+        with profile_scope(private):
+            summary = await self._summarize_memories(batch)
+        if not summary:
+            return 0  # never delete what wasn't summarized
+        rows = await db.execute(
+            select(Memory).where(Memory.id.in_(before)).with_for_update()
+            .execution_options(populate_existing=True)
         )
-        candidates = result.scalars().all()
-
-        # Group by agent_id
-        by_agent: dict[str | None, list[Memory]] = {}
-        for m in candidates:
-            by_agent.setdefault(m.agent_id, []).append(m)
-
-        for agent_id, memories in by_agent.items():
-            if len(memories) < 2:
-                # Single memory — just move to archival
-                for m in memories:
-                    m.tier = MemoryTier.archival.value
-                    stats["consolidated"] += 1
-                continue
-
-            # Summarize the batch into a single archival memory. Shared memories
-            # (agent_id None) count as private if any agent is.
-            private = await agents_are_private(db, [agent_id] if agent_id else None)
-            with profile_scope(private):
-                summary = await self._summarize_memories(memories)
-            if summary:
-                source_ids = [m.id for m in memories]
-                await self.save(
-                    db=db,
-                    content=summary,
-                    agent_id=agent_id,
-                    memory_type=MemoryType.episode,
-                    importance_score=0.4,
-                    tier=MemoryTier.archival,
-                    source="consolidation",
-                )
-                # Soft-delete originals
-                for m in memories:
-                    m.is_deleted = True
-                    m.deleted_reason = "consolidated"
-                stats["consolidated"] += len(memories)
-
-        # Step 2: Delete very old archival memories with near-zero decay
-        arch_delete_days = _setting("memory_archival_delete_days", 90)
-        archive_cutoff = now - timedelta(days=arch_delete_days)
-        delete_result = await db.execute(
-            select(Memory).where(
-                Memory.tier == MemoryTier.archival.value,
-                Memory.is_deleted == False,
-                Memory.decay_score < 0.01,
-                Memory.created_at < archive_cutoff,
-            )
+        current = rows.scalars().all()
+        if len(current) != len(before) or any(
+            m.is_deleted or m.is_critical or m.tier == MemoryTier.core.value or m.content != before[m.id]
+            for m in current
+        ):
+            await db.commit()  # releases the locks; someone changed one meanwhile
+            return 0
+        merged = await self.save(
+            db=db, content=summary, agent_id=agent_id, memory_type=MemoryType.episode,
+            importance_score=0.4, tier=MemoryTier.archival, source="consolidation", project_id=project_id,
         )
-        for m in delete_result.scalars().all():
+        merged.consolidated_from = list(before)
+        for m in current:
             m.is_deleted = True
-            m.deleted_reason = "expired"
-            stats["deleted"] += 1
-
-        await db.flush()
-        logger.info(f"Memory consolidation: {stats}")
-        return stats
+            m.deleted_reason = "consolidated"
+        await db.commit()
+        return len(current)
 
     async def _summarize_memories(self, memories: list[Memory]) -> str | None:
         """LLM-summarize a batch of memories into a single consolidated memory."""
         try:
-            from app.core.execution_profile import background_model, is_private
+            from app.core.execution_profile import background_model
             from app.core.llm_registry import llm_registry
             from langchain_core.messages import HumanMessage
 
-            content_list = "\n".join(f"- [{m.type}] {m.content}" for m in memories[:20])
+            content_list = "\n".join(f"- [{m.type}] {m.content}" for m in memories)
             prompt = (
                 "Consolidate these memories into a single concise summary (2-4 sentences). "
                 "Preserve key facts, decisions, and outcomes. Drop redundancies.\n\n"
@@ -475,12 +575,8 @@ class MemoryService:
             response = await llm.ainvoke([HumanMessage(content=prompt)])
             return response.content.strip() if hasattr(response, "content") else str(response)
         except Exception as e:
-            logger.debug(f"Memory consolidation summarization failed: {e}")
-            if is_private():
-                return None  # keep the originals until a local model can summarize them
-            # Fallback: just concatenate
-            contents = [m.content for m in memories[:5]]
-            return " | ".join(contents)
+            logger.info("Memories not merged, summary failed: %s", type(e).__name__)
+            return None  # the originals are kept
 
     # ── Auto-extract ─────────────────────────────────────────────────────────
 

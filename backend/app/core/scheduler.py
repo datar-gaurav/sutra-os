@@ -737,15 +737,18 @@ async def run_memory_maintenance():
     """Daily job: update decay scores and consolidate old recall memories into archival."""
     try:
         from app.core.memory_service import memory_service
+        from app.core.system_settings import sys_settings
 
         async with async_session_factory() as db:
-            decayed = await memory_service.update_decay_scores(db)
-            consolidated = await memory_service.consolidate(db)
+            report = await memory_service.maintain(
+                db, dry_run=bool(sys_settings.get("memory_maintenance_dry_run"))
+            )
 
-        print(
-            f"[Scheduler] Memory maintenance: {decayed} decay scores updated, "
-            f"consolidated={consolidated}"
-        )
+        plan = report.pop("plan")
+        print(f"[Scheduler] Memory maintenance: {report}")
+        if report["dry_run"] or not report["auto_delete"]:
+            merge = sum(len(g["memory_ids"]) for g in plan["merge"])
+            print(f"[Scheduler] Memory maintenance kept {merge} it could merge, {len(plan['delete'])} it could delete")
     except Exception as e:
         print(f"[Scheduler] Memory maintenance failed: {e}")
 

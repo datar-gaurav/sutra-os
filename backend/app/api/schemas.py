@@ -67,6 +67,7 @@ class MemoryCreate(BaseModel):
     type: MemoryType = MemoryType.fact
     importance_score: float = Field(0.5, ge=0.0, le=1.0)
     tier: str = "recall"  # core, recall, archival
+    is_critical: bool = False  # always in context, never deleted automatically
 
 class MemoryResponse(BaseModel):
     id: str
@@ -81,6 +82,7 @@ class MemoryResponse(BaseModel):
     decay_score: float = 1.0
     source: str = "auto"
     is_deleted: bool = False
+    is_critical: bool = False
     created_at: datetime
 
     model_config = {"from_attributes": True}

@@ -90,7 +90,7 @@ async def _search_project_memories(
             Memory.tier.in_([MemoryTier.recall.value, MemoryTier.archival.value]),
             Memory.is_deleted == False,
         )
-        .order_by(Memory.decay_score.desc())
+        .order_by(Memory.is_critical.desc(), Memory.decay_score.desc())
         .limit(200)
     )
     result = await db.execute(stmt)
@@ -352,6 +352,7 @@ async def compact_project(db: AsyncSession, project_id: str) -> dict:
         select(Memory).where(
             Memory.project_id == project_id,
             Memory.tier != MemoryTier.core.value,
+            Memory.is_critical.is_(False),
             Memory.is_deleted == False,
         )
     )
@@ -371,6 +372,7 @@ async def compact_project(db: AsyncSession, project_id: str) -> dict:
         select(Memory).where(
             Memory.project_id == project_id,
             Memory.tier == MemoryTier.recall.value,
+            Memory.is_critical.is_(False),
             Memory.is_deleted == False,
             Memory.decay_score < consol_threshold,
             Memory.created_at < cutoff,
@@ -378,7 +380,7 @@ async def compact_project(db: AsyncSession, project_id: str) -> dict:
     )
     candidates = result.scalars().all()
 
-    if len(candidates) >= 2:
+    if len(candidates) >= 2 and _setting("memory_auto_delete_enabled", False):
         summary = await _summarize_with_figure_safety(candidates)
         if summary:
             mem = await memory_service.save(

@@ -76,6 +76,10 @@ MIGRATIONS: list[tuple[str, str]] = [
         "ALTER TABLE memories ADD COLUMN IF NOT EXISTS consolidated_from JSONB",
     ),
     (
+        "memories.is_critical",
+        "ALTER TABLE memories ADD COLUMN IF NOT EXISTS is_critical BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
         "memories.ttl_days",
         "ALTER TABLE memories ADD COLUMN IF NOT EXISTS ttl_days INTEGER",
     ),

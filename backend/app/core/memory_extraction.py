@@ -34,7 +34,7 @@ _EMBED_BATCH = 32
 
 _REMEMBER = re.compile(
     r"^\s*(?:(?:hey|hi|ok|okay|please|also|and|sutra)[,\s]+)*"
-    r"(?:please\s+)?(?:remember|don'?t forget|do not forget|keep in mind|make a note|note)"
+    r"(?:please\s+)?(?:(?:always\s+)?remember|never forget|don'?t forget|do not forget|keep in mind|make a note|note)"
     r"(?:\s+(?:that|this)\b\s*[:,-]?|\s*:|(?=\s+(?:my|our|i|i'm|i've|we|the)\b))\s*(?P<fact>.+)$",
     re.IGNORECASE | re.DOTALL,
 )
@@ -52,6 +52,16 @@ def explicit_fact(message: str) -> str | None:
     return fact[:1000] if len(fact) >= 8 else None
 
 
+_CRITICAL = re.compile(
+    r"^\s*(?:(?:hey|hi|ok|okay|please|also|and|sutra)[,\s]+)*(?:always\s+remember|never\s+forget)\b", re.IGNORECASE
+)
+
+
+def wants_critical(message: str) -> bool:
+    """"Always remember …" and "never forget …" mark a fact critical."""
+    return bool(_CRITICAL.match(message))
+
+
 async def save_explicit_fact(db: AsyncSession, agent: Agent, message: str) -> Memory | None:
     """Save a "remember this" request now. Call before the turn runs."""
     from app.core.memory_service import memory_service
@@ -63,10 +73,18 @@ async def save_explicit_fact(db: AsyncSession, agent: Agent, message: str) -> Me
     if await _already_known(db, agent.id, content):
         return None
     with profile_scope(agent_is_private(agent)):
-        return await memory_service.save(
+        memory = await memory_service.save(
             db=db, content=content, agent_id=agent.id, memory_type=MemoryType.fact,
             importance_score=0.8, tier=MemoryTier.recall, source="user",
         )
+        if wants_critical(message):
+            try:
+                await memory_service.set_critical(db, memory, True)
+            except ValueError as e:
+                # Core memories are also always in context, though agents can edit them.
+                logger.warning("Saved as a core memory instead of a critical one: %s", e)
+                await memory_service.promote(db, memory.id, MemoryTier.core)
+        return memory
 
 
 def _caps(agent: Agent) -> dict:

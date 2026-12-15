@@ -18,6 +18,7 @@ from app.core.stt_service import STTError, transcribe
 from app.core.tts_service import TTSError, synthesize
 from app.core.voice_registry import voice_registry
 from app.db.session import get_db
+from app.models.agent import Agent
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,16 @@ class SynthesizeRequest(BaseModel):
 
 
 async def _is_private(db: AsyncSession, agent_id: str | None) -> bool:
-    return await agents_are_private(db, [agent_id]) if agent_id else False
+    """Whether this speech must stay on the machine.
+
+    If we can't tell whose it is, it must, as soon as any agent is private.
+    """
+    if agent_id and await db.get(Agent, agent_id):
+        return await agents_are_private(db, [agent_id])
+    private = await agents_are_private(db)
+    if private:
+        logger.info("Speech request without a known agent_id: using local services only")
+    return private
 
 
 @router.post("/transcribe", response_model=TranscribeResponse)
