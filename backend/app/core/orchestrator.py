@@ -117,6 +117,23 @@ async def _fetch_memory_context(agent_id: str, query: str, db: AsyncSession) -> 
         return ""
 
 
+async def _release_connection(db: AsyncSession | None) -> None:
+    """Commit, so the request's pooled DB connection is returned before inference.
+
+    A session keeps its connection until its transaction ends. Holding one for
+    a whole generation while usage tracking and reply saving each need a second
+    one deadlocks the pool once as many turns run as it has connections. The
+    session stays usable and takes a new connection on its next query.
+    """
+    if db is None:
+        return
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+
+
 async def _fetch_attached_skills(agent_id: str, db: AsyncSession) -> list:
     """Fetch the agent's attached skills, hydrated with routing metadata.
 
@@ -388,6 +405,8 @@ class Orchestrator:
                     watchdog.heartbeat(agent_id)
                     return {"output": cached, "intermediate_steps": []}
 
+            await _release_connection(db)
+
             # Get the circuit breaker for this agent's LLM provider
             from app.core.system_settings import sys_settings
             breaker = get_breaker(
@@ -656,6 +675,7 @@ class Orchestrator:
             tool_calls: list[dict] = []
             # Track last complete AI message per LLM call as a fallback
             _last_ai_text: str = ""
+            await _release_connection(db)
             _event_gen = executor.astream_events({"messages": messages}, config=config, version="v2")
             try:
                 async for event in _event_gen:
@@ -1023,7 +1043,9 @@ class Orchestrator:
                 created_at=datetime.now(timezone.utc),
             )
             db.add(trace)
-            await db.flush()
+            # Commit rather than flush: the caller may keep the session open
+            # for the rest of a long response.
+            await db.commit()
 
             # Immediate alert check for errors (fire-and-forget)
             if had_error:
@@ -1031,6 +1053,10 @@ class Orchestrator:
                 asyncio.create_task(check_trace_for_immediate_alert(agent_id, had_error))
         except Exception as exc:
             logger.warning(f"Failed to save execution trace: {exc}")
+            try:
+                await db.rollback()
+            except Exception:
+                logger.debug("Rollback after trace failure also failed", exc_info=True)
 
 
 # Global singleton
