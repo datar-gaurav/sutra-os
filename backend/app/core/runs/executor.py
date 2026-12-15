@@ -19,6 +19,7 @@ from app.core.execution_profile import (
     capability_limit,
     held_capabilities,
     profile_scope,
+    tool_limit,
 )
 from app.core.orchestrator import orchestrator
 from app.core.priority import background_scope
@@ -252,7 +253,8 @@ class RunExecutor:
         request = run.request or {}
         voice = request_kind(VOICE) if request.get("input_mode") == "voice" else nullcontext()
         with (background_scope() if run.background else nullcontext()), voice, profile_scope(private), \
-                (capability_limit(limit) if limit is not None else nullcontext()):
+                (capability_limit(limit) if limit is not None else nullcontext()), \
+                tool_limit(request.get("tool_allowlist")):
             message = await self._begin(run, turn)
             from app.core.browser_session_manager import current_conversation_id
 

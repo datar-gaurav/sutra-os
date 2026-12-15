@@ -15,6 +15,7 @@ from app.core.execution_profile import (
     capability_granted,
     profile_scope,
     require_local_model,
+    tools_limited,
     tracing_refusal,
 )
 from app.core.priority import priority_gate
@@ -287,6 +288,8 @@ class Orchestrator:
 
             from app.core.cli_agent_executor import CLI_PROVIDERS, build_cli_executor
 
+            if provider in CLI_PROVIDERS and tools_limited():
+                raise RuntimeError("This turn may only use listed tools, which a command-line agent can't promise.")
             if provider in CLI_PROVIDERS:
                 # Subscription-backed agent: the whole turn runs in the Claude
                 # Code / Codex CLI on the host, not in a LangGraph ReAct graph.

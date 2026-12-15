@@ -693,3 +693,13 @@ async def test_http_cancel_and_resolve_errors(env, http):
     assert (await http.client.post(f"/{run_id}/pause")).status_code == 409
     missing = await http.client.post(f"/{run_id}/effects/nope/resolve", json={"outcome": "applied"})
     assert missing.status_code == 404
+
+
+async def test_a_spoken_run_keeps_its_tool_limits(env, http):
+    """S2A and S2B together: the limit also holds in a run, and after a crash."""
+    env.server.script = [[call("send_note", {"text": "x"})], [say("I can't.")]]
+    run_id = (await start(http, "key-voice-1", tool_allowlist=["list_tasks", "send_note"], input_mode="voice")).json()["id"]
+    await until(SimpleNamespace(id=run_id, user_id=rs.USER), "succeeded")
+    offered = [t["function"]["name"] for t in env.server.requests[0].get("tools", [])]
+    assert offered == ["list_tasks"]
+    assert done(env) == []

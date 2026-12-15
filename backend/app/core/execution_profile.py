@@ -39,6 +39,9 @@ _network_granted: contextvars.ContextVar[bool] = contextvars.ContextVar("network
 # Capabilities held by every private agent up the call chain; None = no limit.
 _ceiling: contextvars.ContextVar[frozenset[str] | None] = contextvars.ContextVar("capability_ceiling", default=None)
 
+# Tools a turn may call, whatever its agent has; None = no limit.
+_tool_limit: contextvars.ContextVar[frozenset[str] | None] = contextvars.ContextVar("tool_limit", default=None)
+
 # Outbound attempts refused since start, by enforcement point.
 blocked_counts: dict[str, int] = {}
 
@@ -278,8 +281,35 @@ def capability_granted(agent_config: dict[str, Any], capability: str) -> bool:
     return True
 
 
+@contextmanager
+def tool_limit(allowlist: list[str] | None):
+    """Let a block call only these tools, and of those only ones that just read.
+
+    None means no limit. An empty list means no tools at all.
+    """
+    if allowlist is None:
+        yield
+        return
+    from app.core.read_only_tools import is_read_only
+
+    current, wanted = _tool_limit.get(), frozenset(t for t in allowlist if is_read_only(t))
+    token = _tool_limit.set(wanted if current is None else current & wanted)
+    try:
+        yield
+    finally:
+        try:
+            _tool_limit.reset(token)
+        except ValueError:
+            pass  # an abandoned stream closed from another task
+
+
+def tools_limited() -> bool:
+    return _tool_limit.get() is not None
+
+
 def allowed_tool_ids(tool_ids: list[str], agent_config: dict[str, Any]) -> list[str]:
-    kept = [t for t in tool_ids if capability_granted(agent_config, tool_capability(t))]
+    limit = _tool_limit.get()
+    kept = [t for t in tool_ids if (limit is None or t in limit) and capability_granted(agent_config, tool_capability(t))]
     if len(kept) < len(tool_ids):
         logger.info(
             "Agent %s: tools withheld by capability: %s",
