@@ -18,7 +18,7 @@ The request body is the chat body plus `background` and `deadline_seconds`. Keys
 ## Rules for clients
 
 - Event numbers start at 1, have no gaps and are stored before they are sent. Remember the last one you handled, reconnect with it, ignore any you have seen.
-- Show the text of `token` events in order. On `resumed` or `text_reset`, drop text with a number above `keep_text_through_seq`: that model call was abandoned and is repeated.
+- Show the text of `token` events in order. On `resumed` or `text_reset`, drop text with a number above `keep_text_through_seq`: that model call was abandoned and is repeated. The number can be 0: then all text so far is replaced by the next `token`. This happens after a crash, when the last words of a saved step had not been stored.
 - The last event is `succeeded`, `failed`, `cancelled` or `outcome_unknown`. The content of `succeeded` is the whole reply. After an `outcome_unknown` that a person has answered, `queued` follows and the run goes on.
 - If a task needs durability and `enabled` is false, report that. Don't send it to chat instead.
 
