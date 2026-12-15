@@ -7,7 +7,8 @@ user wait for all of it. Interactive turns therefore announce themselves here:
     are cancelled, then rescheduled, when a turn begins;
   - background agent runs (schedules, triggers) wait at each model call until no
     turn is active. They are never cancelled, because their tools may already
-    have had effects.
+    have had effects. With BACKGROUND_INTERRUPT_INFERENCE, a model call in
+    progress is dropped and sent again later; tools are unaffected.
 
 The gate is per process, which matches how Sutra runs (one API process).
 """
@@ -56,12 +57,16 @@ class PriorityGate:
         self.background_runs = 0
         self._last_activity = time.monotonic()
         self._listeners: list[Callable[[], None]] = []
+        self.interrupted = 0  # background model calls given up for a user
 
     def on_foreground(self, callback: Callable[[], None]) -> None:
         self._listeners.append(callback)
 
+    def off_foreground(self, callback: Callable[[], None]) -> None:
+        self._listeners.remove(callback)
+
     def _notify(self) -> None:
-        for callback in self._listeners:
+        for callback in list(self._listeners):
             callback()
 
     @contextmanager

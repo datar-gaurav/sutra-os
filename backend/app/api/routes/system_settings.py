@@ -1,6 +1,6 @@
 """System settings API — runtime configuration management."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +26,10 @@ async def update_system_settings(
     db: AsyncSession = Depends(get_db),
 ):
     """Update system setting overrides. Pass null to reset a key to its default."""
-    new_values = await sys_settings.update(db, payload.updates)
+    try:
+        new_values = await sys_settings.update(db, payload.updates)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     return {"updated": list(payload.updates.keys()), "values": new_values}
 
 

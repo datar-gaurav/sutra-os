@@ -7,7 +7,7 @@ fit within a model's context window before sending to the LLM provider.
 import logging
 from typing import TYPE_CHECKING
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app.core.tracing import set_attrs, span
 
@@ -132,7 +132,7 @@ def trim_messages_to_fit(
         max_tokens=max_tokens,
         initial_msg_count=len(messages),
     ) as _trim_span:
-        trimmed = _trim_impl(messages, max_tokens, first_system_idx)
+        trimmed = _trim_impl(messages, max_tokens, first_system_idx, last_human_idx)
         final_tokens = estimate_messages_tokens(trimmed)
         set_attrs(
             _trim_span,
@@ -148,6 +148,7 @@ def _trim_impl(
     messages: list[BaseMessage],
     max_tokens: int,
     first_system_idx: int | None,
+    last_human_idx: int | None = None,
 ) -> list[BaseMessage]:
     """Actual trim logic extracted so the tracing span can wrap it cleanly."""
     # Work on a mutable copy
@@ -160,10 +161,11 @@ def _trim_impl(
         for i in range(len(result)):
             if i == first_system_idx:
                 continue
-            # Don't remove the last human message
-            if i == len(result) - 1 and isinstance(result[i], HumanMessage):
-                continue
-            if isinstance(result[i], (HumanMessage, AIMessage)):
+            # From the latest question on, keep everything: the question carries
+            # this turn's memories, and tool results must follow their calls.
+            if last_human_idx is not None and i >= last_human_idx:
+                break
+            if isinstance(result[i], (HumanMessage, AIMessage, ToolMessage)):
                 result.pop(i)
                 # Recalculate protected indices
                 first_system_idx = None

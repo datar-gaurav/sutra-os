@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import nullcontext
 from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
@@ -13,6 +14,7 @@ from app.api.schemas import ChatRequest, ChatResponse
 from app.composed_agents.runner import run_once as composed_run_once
 from app.core.execution_profile import agent_is_private, profile_scope
 from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
+from app.core.thinking import VOICE, request_kind
 from app.core.agent_manager import agent_manager
 from app.core.conversation_window import get_windowed_history
 from app.core.orchestrator import orchestrator
@@ -25,6 +27,10 @@ from app.models.conversation import Conversation, Message
 from app.models.guardrail_event import GuardrailEvent
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+def _input_kind(payload: ChatRequest):
+    return request_kind(VOICE) if payload.input_mode == "voice" else nullcontext()
 
 
 async def _log_bg_error(exc: Exception, agent_id: str | None, task: str) -> None:
@@ -226,7 +232,8 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     # Get or create conversation
     if payload.conversation_id:
         conversation = await db.get(Conversation, payload.conversation_id)
-        if not conversation:
+        # Another agent's conversation may hold what this agent must not see.
+        if not conversation or conversation.agent_id != payload.agent_id:
             raise HTTPException(status_code=404, detail="Conversation not found")
     else:
         conversation = Conversation(
@@ -263,13 +270,14 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     current_conversation_id.set(str(conversation.id))
 
     # Route to agent (pass db for memory injection)
-    result = await orchestrator.route_message(
-        agent_id=payload.agent_id,
-        message=effective_message,
-        chat_history=chat_history,
-        db=db,
-        purpose_override_id=payload.purpose_override_id,
-    )
+    with _input_kind(payload):
+        result = await orchestrator.route_message(
+            agent_id=payload.agent_id,
+            message=effective_message,
+            chat_history=chat_history,
+            db=db,
+            purpose_override_id=payload.purpose_override_id,
+        )
 
     # Save assistant response
     assistant_msg = Message(
@@ -333,7 +341,8 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     # Get or create conversation
     if payload.conversation_id:
         conversation = await db.get(Conversation, payload.conversation_id)
-        if not conversation:
+        # Another agent's conversation may hold what this agent must not see.
+        if not conversation or conversation.agent_id != payload.agent_id:
             raise HTTPException(status_code=404, detail="Conversation not found")
     else:
         conversation = Conversation(
@@ -375,6 +384,11 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     await db.commit()
 
     async def event_generator():
+        with _input_kind(payload):
+            async for event in _events():
+                yield event
+
+    async def _events():
         full_response = ""
         intermediate_steps = []
 

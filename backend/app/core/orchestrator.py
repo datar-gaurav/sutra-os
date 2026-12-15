@@ -23,6 +23,15 @@ from app.core.callbacks import UsageCallbackHandler
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
 from app.core.prompt_cache import prompt_cache
 from app.core.retry import RetryConfig, retry_with_backoff
+from app.core.turn_run import (
+    EmptyCompletionError,
+    TurnRun,
+    UnsafeToRetry,
+    failure_text,
+    no_reply,
+    reply_text,
+    tool_names,
+)
 from app.core.token_guard import (
     emergency_trim,
     estimate_messages_tokens,
@@ -69,13 +78,21 @@ _RETRIABLE_PATTERNS = [
     "insufficient_quota",
     "billing",
     "overloaded",
+    "502",
     "503",
+    "504",
+    "timed out",
+    "connection error",
     "capacity",
 ]
 
 
 def _is_retriable_llm_error(error: Exception) -> bool:
     """Check if an LLM error should trigger fallback to the next priority model."""
+    if isinstance(error, UnsafeToRetry):
+        return False
+    if isinstance(error, (EmptyCompletionError, TimeoutError)):
+        return True
     error_str = str(error).lower()
     return any(p in error_str for p in _RETRIABLE_PATTERNS)
 
@@ -216,6 +233,7 @@ class Orchestrator:
         exclude: set[tuple[str, str]] | None = None,
         purpose_override_id: str | None = None,
         loaded_skills: list | None = None,
+        checkpointer: Any | None = None,
     ) -> tuple[Any, str | None, str | None, int]:
         """Resolve executor for this turn — wraps the agent's shell with the
         skill overlay routed for this message.
@@ -266,6 +284,7 @@ class Orchestrator:
                 loaded_skills=loaded_skills,
                 llm_override=llm,
                 provider_override=provider,
+                checkpointer=checkpointer,
             )
             return executor, provider, model, refresh_hours
 
@@ -274,7 +293,7 @@ class Orchestrator:
             # Covers an agent whose endpoint was moved off this machine, or whose
             # profile was tightened, after its model client was built.
             require_local_model(info.get("llm_provider", ""), info.get("llm_model", ""))
-        executor = build_executor_for_turn(shell, loaded_skills=loaded_skills)
+        executor = build_executor_for_turn(shell, loaded_skills=loaded_skills, checkpointer=checkpointer)
         return executor, None, None, 24
 
     async def _route_skills(
@@ -395,6 +414,7 @@ class Orchestrator:
         excluded_models: set[tuple[str, str]] = set()
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
+        run = TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
 
         for attempt in range(max_fallback_attempts):
             try:
@@ -404,6 +424,7 @@ class Orchestrator:
                         exclude=excluded_models or None,
                         purpose_override_id=purpose_override_id,
                         loaded_skills=loaded_skills,
+                        checkpointer=run.saver,
                     )
                 )
             except RuntimeError as e:
@@ -423,7 +444,7 @@ class Orchestrator:
                 }
 
             cb = UsageCallbackHandler()
-            config = {"callbacks": [cb], "recursion_limit": self._get_recursion_limit(agent_id)}
+            config = run.config(callbacks=[cb], recursion_limit=self._get_recursion_limit(agent_id))
 
             # Check prompt cache for non-streaming requests
             msg_dicts = [{"role": "user" if isinstance(m, HumanMessage) else
@@ -434,7 +455,11 @@ class Orchestrator:
                 else self._get_model_name(agent_id)
             )
             # CLI agent turns act on files, so a cached reply would skip real work.
-            cacheable = routed_provider not in ("claude_code", "codex") and prompt_cache.should_cache(msg_dicts)
+            cacheable = (
+                attempt == 0
+                and routed_provider not in ("claude_code", "codex")
+                and prompt_cache.should_cache(msg_dicts)
+            )
             if cacheable:
                 cached = await prompt_cache.get(model_name, msg_dicts)
                 if cached:
@@ -461,25 +486,17 @@ class Orchestrator:
             start_ms = time.monotonic()
             try:
                 async def _invoke():
-                    return await executor.ainvoke({"messages": messages}, config=config)
+                    return await executor.ainvoke(await run.next_input(executor, messages), config=config)
 
                 result = await breaker.call(retry_with_backoff, _invoke, _get_llm_retry())
 
                 output_messages = result.get("messages", [])
-                ai_content = ""
-                for msg in reversed(output_messages):
-                    if isinstance(msg, AIMessage) and msg.content:
-                        if isinstance(msg.content, list):
-                            texts = [
-                                b.get("text", "")
-                                for b in msg.content
-                                if isinstance(b, dict) and b.get("type") == "text"
-                            ]
-                            ai_content = "\n".join(texts)
-                        else:
-                            ai_content = str(msg.content)
-                        if ai_content.strip():
-                            break
+                ai_content = reply_text(output_messages, len(messages))
+                no_text = not ai_content
+                if no_text:
+                    ai_content, failed = no_reply(tool_names(output_messages, len(messages)))
+                    if failed:
+                        raise EmptyCompletionError(ai_content)
 
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
 
@@ -511,7 +528,7 @@ class Orchestrator:
                     )
 
                 # Cache the response (if appropriate)
-                if cacheable and ai_content:
+                if cacheable and not no_text:
                     await prompt_cache.set(model_name, msg_dicts, ai_content)
 
                 # Record heartbeat for watchdog
@@ -560,6 +577,20 @@ class Orchestrator:
                     }
 
                 error_str = str(e).lower()
+                tools_done = await run.tools_done(executor, messages)
+
+                if isinstance(e, EmptyCompletionError) and tools_done:
+                    # The work is done; only the summary is missing. Reporting an
+                    # error would invite the caller to run the tools again.
+                    output, _ = no_reply(tools_done)
+                    if db:
+                        await self._save_trace(
+                            db, agent_id=agent_id, input_message=message, output_message=output,
+                            latency_ms=int((time.monotonic() - start_ms) * 1000),
+                            input_tokens=estimated_input_tokens,
+                        )
+                    watchdog.heartbeat(agent_id)
+                    return {"output": output, "intermediate_steps": []}
 
                 # Auto-fallback for retriable LLM errors (rate limit, model not found, etc.)
                 if routed_provider and routed_model and _is_retriable_llm_error(e):
@@ -572,21 +603,20 @@ class Orchestrator:
                     continue
 
                 # Catch 413 / context-too-large and retry with aggressively trimmed context
-                if "413" in error_str or "too large" in error_str or "context_length" in error_str:
+                if not tools_done and (
+                    "413" in error_str or "too large" in error_str or "context_length" in error_str
+                ):
                     logger.warning(f"Payload too large for agent {agent_id}, retrying with emergency trim")
                     try:
                         trimmed = emergency_trim(messages)
                         cb2 = UsageCallbackHandler()
-                        result = await executor.ainvoke({"messages": trimmed}, config={"callbacks": [cb2]})
+                        result = await executor.ainvoke(
+                            {"messages": trimmed}, config=run.start_over(callbacks=[cb2])
+                        )
                         output_messages = result.get("messages", [])
-                        ai_content = ""
-                        for msg in reversed(output_messages):
-                            if isinstance(msg, AIMessage) and msg.content:
-                                ai_content = str(msg.content) if isinstance(msg.content, str) else "\n".join(
-                                    b.get("text", "") for b in msg.content if isinstance(b, dict) and b.get("type") == "text"
-                                )
-                                if ai_content.strip():
-                                    break
+                        ai_content = reply_text(output_messages, len(trimmed))
+                        if not ai_content:
+                            ai_content, _ = no_reply(tool_names(output_messages, len(trimmed)))
                         latency_ms = int((time.monotonic() - start_ms) * 1000)
                         if db:
                             await self._save_trace(
@@ -615,7 +645,7 @@ class Orchestrator:
                         db, agent_id=agent_id, input_message=message,
                         latency_ms=latency_ms, had_error=True, error_message=str(e),
                     )
-                return {"output": f"Error: {str(e)}", "error": True}
+                return {"output": f"Error: {failure_text(e, tools_done)}", "error": True}
 
         # Exhausted all fallback attempts
         return {
@@ -705,6 +735,8 @@ class Orchestrator:
         excluded_models: set[tuple[str, str]] = set()
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
+        run = TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
+        tool_calls: list[dict] = []
 
         for attempt in range(max_fallback_attempts):
             try:
@@ -714,6 +746,7 @@ class Orchestrator:
                         exclude=excluded_models or None,
                         purpose_override_id=purpose_override_id,
                         loaded_skills=loaded_skills,
+                        checkpointer=run.saver,
                     )
                 )
             except RuntimeError as e:
@@ -731,16 +764,18 @@ class Orchestrator:
                 return
 
             cb = UsageCallbackHandler()
-            config = {"callbacks": [cb], "recursion_limit": self._get_recursion_limit(agent_id)}
+            config = run.config(callbacks=[cb], recursion_limit=self._get_recursion_limit(agent_id))
 
             start_ms = time.monotonic()
             full_output = ""
-            tool_calls: list[dict] = []
             # Track last complete AI message per LLM call as a fallback
             _last_ai_text: str = ""
             await _release_connection(db)
-            _event_gen = executor.astream_events({"messages": messages}, config=config, version="v2")
+            _event_gen = None
             try:
+                _event_gen = executor.astream_events(
+                    await run.next_input(executor, messages), config=config, version="v2",
+                )
                 async for event in _event_gen:
                     kind = event["event"]
                     if kind == "on_chat_model_stream":
@@ -781,6 +816,11 @@ class Orchestrator:
                 # If streaming produced nothing but the final LLM call had text, emit it now
                 if not full_output and _last_ai_text:
                     full_output = _last_ai_text
+                    yield {"type": "token", "content": full_output}
+                if not full_output.strip():
+                    full_output, failed = no_reply(await run.tools_done(executor, messages))
+                    if failed:
+                        raise EmptyCompletionError(full_output)
                     yield {"type": "token", "content": full_output}
 
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
@@ -863,6 +903,22 @@ class Orchestrator:
                 except Exception:
                     pass
                 error_str = str(e).lower()
+                tools_done = await run.tools_done(executor, messages)
+
+                if isinstance(e, EmptyCompletionError) and tools_done:
+                    note, _ = no_reply(tools_done)
+                    note = f"\n\n{note}" if full_output else note
+                    yield {"type": "token", "content": note}
+                    if db:
+                        await self._save_trace(
+                            db, agent_id=agent_id, input_message=message,
+                            output_message=full_output + note, tool_calls=tool_calls,
+                            latency_ms=int((time.monotonic() - start_ms) * 1000),
+                            input_tokens=estimated_input_tokens,
+                        )
+                    watchdog.heartbeat(agent_id)
+                    yield {"type": "done", "content": ""}
+                    return
 
                 # Auto-fallback for retriable LLM errors (rate limit, model not found, etc.)
                 if routed_provider and routed_model and _is_retriable_llm_error(e):
@@ -878,14 +934,16 @@ class Orchestrator:
                     continue
 
                 # Catch 413 / context-too-large and retry with aggressively trimmed context
-                if "413" in error_str or "too large" in error_str or "context_length" in error_str:
+                if not tools_done and (
+                    "413" in error_str or "too large" in error_str or "context_length" in error_str
+                ):
                     logger.warning(f"Payload too large for agent {agent_id} (stream), retrying with emergency trim")
                     try:
                         trimmed = emergency_trim(messages)
                         cb2 = UsageCallbackHandler()
                         _retry_last_ai_text = ""
                         _retry_gen = executor.astream_events(
-                            {"messages": trimmed}, config={"callbacks": [cb2]}, version="v2",
+                            {"messages": trimmed}, config=run.start_over(callbacks=[cb2]), version="v2",
                         )
                         try:
                             async for event in _retry_gen:
@@ -907,6 +965,9 @@ class Orchestrator:
                             raise
                         if not full_output and _retry_last_ai_text:
                             full_output = _retry_last_ai_text
+                            yield {"type": "token", "content": full_output}
+                        if not full_output.strip():
+                            full_output, _ = no_reply(await run.tools_done(executor, trimmed))
                             yield {"type": "token", "content": full_output}
                         latency_ms = int((time.monotonic() - start_ms) * 1000)
                         if db:
@@ -938,7 +999,7 @@ class Orchestrator:
                         db, agent_id=agent_id, input_message=message,
                         latency_ms=latency_ms, had_error=True, error_message=str(e),
                     )
-                yield {"type": "error", "content": str(e)}
+                yield {"type": "error", "content": failure_text(e, tools_done)}
                 return
 
         # Exhausted all fallback attempts

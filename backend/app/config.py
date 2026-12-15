@@ -1,5 +1,6 @@
 """Application configuration using Pydantic BaseSettings."""
 
+import os
 import logging
 
 from cryptography.fernet import Fernet
@@ -7,6 +8,10 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
 logger = logging.getLogger(__name__)
+
+
+# Where services running on the Mac are, seen from this process.
+_HOST = "host.docker.internal" if os.path.exists("/.dockerenv") else "127.0.0.1"
 
 
 class Settings(BaseSettings):
@@ -204,6 +209,15 @@ class Settings(BaseSettings):
     watchdog_timeout_multiplier: int = 3
     watchdog_max_restarts: int = 3
 
+    # Model calls to OpenAI-compatible servers: longest wait without any bytes
+    llm_request_timeout_seconds: int = 120
+    # Hidden reasoning, per model and kind of request; see app/core/thinking.py.
+    # Off by default for voice, tool selection and memory extraction.
+    model_thinking: str = ""
+    # Let a user's turn stop a background agent's model call, which is then sent
+    # again. Costs some repeated work; tools are never repeated.
+    background_interrupt_inference: bool = False
+
     # Prompt cache
     prompt_cache_ttl: int = 1800          # seconds (30 min)
     prompt_cache_max_messages: int = 3    # last N messages in cache key
@@ -231,6 +245,12 @@ class Settings(BaseSettings):
     memory_consolidation_decay_threshold: float = 0.1
     memory_archival_delete_days: int = 90
     memory_core_max_tokens: int = 2000
+    # Nightly maintenance. Deleting (including merging old memories into a
+    # summary) happens only if enabled; a dry run changes nothing at all.
+    memory_auto_delete_enabled: bool = False
+    memory_maintenance_dry_run: bool = False
+    memory_search_mode: str = "hybrid"      # "hybrid", "semantic" or "keyword"
+    memory_critical_limit: int = 20         # per agent; all of them are always in context
     memory_maintenance_cron: str = "0 3 * * *"
 
     # Project memory
@@ -275,9 +295,9 @@ class Settings(BaseSettings):
     # ── Voice (STT + TTS) ──────────────────────────────────────────────────
     # Local services run on the host (Metal-accelerated). Backend in Docker
     # reaches them via host.docker.internal; local-dev uses localhost.
-    whisper_local_url: str = "http://host.docker.internal:8081"  # whisper.cpp server
-    kokoro_local_url: str = "http://host.docker.internal:8880"   # kokoro-fastapi (OpenAI-compatible)
-    xtts_local_url: str = "http://host.docker.internal:8020"     # XTTS-v2 server (content pipeline only)
+    whisper_local_url: str = f"http://{_HOST}:8081"  # whisper.cpp server
+    kokoro_local_url: str = f"http://{_HOST}:8880"   # kokoro-fastapi (OpenAI-compatible)
+    xtts_local_url: str = f"http://{_HOST}:8020"     # XTTS-v2 server (content pipeline only)
     # Cloud fallbacks (optional — managed via UI vault, seeded from env)
     elevenlabs_api_key: str = ""
     openai_tts_api_key: str = ""  # if empty, falls back to openai_api_key

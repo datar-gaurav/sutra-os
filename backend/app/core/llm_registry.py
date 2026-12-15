@@ -10,7 +10,6 @@ import httpx
 from langchain_anthropic import ChatAnthropic
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_groq import ChatGroq
-from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
 
 from app.config import settings
@@ -167,7 +166,11 @@ class LLMRegistry:
         tags = [f"provider:{provider}", f"model:{model}"]
         ptype = self.provider_type(provider)
 
-        from app.core.execution_profile import require_local_model
+        from app.core.chat_models import SutraChatOllama, SutraChatOpenAI
+        from app.core.execution_profile import is_local_url, require_local_model
+        from app.core.system_settings import sys_settings
+        from app.core.thinking import control_for
+
         require_local_model(provider, model)
 
         if ptype == "ollama":
@@ -184,7 +187,7 @@ class LLMRegistry:
             )
             if opts["num_ctx"]:
                 ollama_kwargs["num_ctx"] = opts["num_ctx"]
-            return ChatOllama(**ollama_kwargs)
+            return SutraChatOllama(thinking_control=control_for(provider, model), **ollama_kwargs)
         elif ptype == "openai":
             api_key = self._get_api_key(provider, settings.openai_api_key)
             return ChatOpenAI(
@@ -276,10 +279,17 @@ class LLMRegistry:
         elif ptype == "openai_compatible":
             api_key = self._get_api_key(provider)
             base_url = self.base_url(provider)
-            return ChatOpenAI(
+            limit = float(sys_settings.get("llm_request_timeout_seconds"))
+            return SutraChatOpenAI(
                 model=model,
                 api_key=api_key,
                 base_url=base_url,
+                thinking_control=control_for(provider, model),
+                # Time without any bytes; a queue or a long prompt counts too.
+                timeout=httpx.Timeout(limit, connect=5.0),
+                stream_chunk_timeout=limit,
+                # Retries would multiply that wait. Sutra retries and falls back itself.
+                max_retries=0 if is_local_url(base_url) else 2,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 streaming=streaming,

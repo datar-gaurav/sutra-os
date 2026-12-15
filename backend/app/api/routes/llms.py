@@ -1,12 +1,15 @@
 """LLM provider management routes."""
 
-from fastapi import APIRouter, Depends, HTTPException
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import LLMProviderCreate, LLMProviderResponse, LLMProviderUpdate, OllamaModel, GroqModel
+from app.core import thinking
 from app.core.llm_registry import PROVIDER_TYPES, llm_registry
+from app.core.priority import priority_gate
 from app.core.vault import decrypt_secret, encrypt_secret
 from app.db.session import get_db
 from app.models.agent import Agent
@@ -103,6 +106,23 @@ async def provider_health(provider_id: str, db: AsyncSession = Depends(get_db)):
     if not provider:
         raise HTTPException(status_code=404, detail="Provider not found")
     return await llm_registry.check_health(provider.name)
+
+
+@router.post("/{provider_id}/thinking-check")
+async def check_thinking(
+    provider_id: str, model: str = Query(...), db: AsyncSession = Depends(get_db)
+):
+    """Ask a local server a short question with thinking off and on: does it obey?"""
+    provider = await db.get(LLMProvider, provider_id)
+    if not provider:
+        raise HTTPException(status_code=404, detail="Provider not found")
+    name = provider.name
+    await db.commit()  # this can take a while
+    try:
+        with priority_gate.foreground():
+            return await thinking.verify(name, model)
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"{name} did not answer: {type(e).__name__}")
 
 
 @router.put("/{provider_id}", response_model=LLMProviderResponse)

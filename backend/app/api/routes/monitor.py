@@ -297,6 +297,7 @@ async def runtime_status(db: AsyncSession = Depends(get_db)):
     from app.core.embeddings import embedding_service
     from app.core.job_runner import job_runner
     from app.core.priority import memory_pressure_level, priority_gate
+    from app.core import thinking
     from app.db.session import pool_status
 
     return {
@@ -305,10 +306,12 @@ async def runtime_status(db: AsyncSession = Depends(get_db)):
             "active_turns": priority_gate.active,
             "background_agent_runs": priority_gate.background_runs,
             "idle_seconds": round(priority_gate.idle_seconds(), 1),
+            "background_calls_interrupted": priority_gate.interrupted,
         },
         "background": await job_runner.status(db),
         "execution_profile": system_profile(),
         "private_local_blocked": dict(blocked_counts),
         "embeddings": {"mode": embedding_service.mode(), "model": embedding_service.identity()},
+        "thinking": thinking.stats,
         "memory_pressure_level": memory_pressure_level(),
     }

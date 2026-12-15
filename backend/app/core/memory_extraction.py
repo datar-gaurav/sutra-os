@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.execution_profile import agent_is_private, agents_are_private, capability_granted, profile_scope
 from app.core.job_runner import enqueue, register
 from app.core.local_embeddings import local_embedder
+from app.core.thinking import MEMORY_EXTRACTION, request_kind
 from app.models.agent import Agent
 from app.models.background_job import BackgroundJob
 from app.models.memory import Memory, MemoryTier, MemoryType
@@ -139,6 +140,14 @@ async def _already_known(db: AsyncSession, agent_id: str, content: str) -> bool:
     return False
 
 
+def _as_extraction(func):
+    async def _run(**kwargs):
+        with request_kind(MEMORY_EXTRACTION):
+            return await func(**kwargs)
+
+    return _run
+
+
 def parse_facts(raw: str, limit: int) -> list[str]:
     """Facts from the model's reply. Raises ValueError if it isn't the JSON asked for."""
     raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL)
@@ -178,7 +187,8 @@ async def extract_memories(jobs: list[BackgroundJob], db: AsyncSession) -> None:
         llm = llm_registry.get_chat_model(
             provider=provider, model=model, temperature=0.1, max_tokens=400
         )
-        response = await llm.ainvoke([HumanMessage(content=prompt)])
+        with request_kind(MEMORY_EXTRACTION):
+            response = await llm.ainvoke([HumanMessage(content=prompt)])
         try:
             facts = parse_facts(str(response.content), limit)
         except ValueError as e:
@@ -208,7 +218,7 @@ async def extract_decisions(jobs: list[BackgroundJob], db: AsyncSession) -> None
     await db.commit()
     with profile_scope(agent_is_private(agent), _caps(agent)):
         provider, model = await _agent_model(db, agent)
-        await auto_extract_decisions(
+        await _as_extraction(auto_extract_decisions)(
             db=db, project_id=p["project_id"], agent_id=agent.id, user_message=p["user"],
             assistant_response=p["assistant"], llm_provider=provider,
             llm_model=model, conversation_id=p["conversation_id"],

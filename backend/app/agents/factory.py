@@ -185,6 +185,7 @@ def build_executor_for_turn(
     loaded_skills: list[LoadedSkill] | None = None,
     llm_override: Any | None = None,
     provider_override: str | None = None,
+    checkpointer: Any | None = None,
 ):
     """Compose a fresh per-turn React graph with the selected skill overlay.
 
@@ -197,6 +198,7 @@ def build_executor_for_turn(
             per-request LLM here (resolved via smart routing).
         provider_override: Provider name for the override LLM — used to check
             tool-calling support and pick the trimming context limit.
+        checkpointer: Keeps this turn's messages, so a retry needn't repeat tools.
 
     Returns:
         A LangGraph React agent (or a simple chain for non-tool-calling providers).
@@ -251,6 +253,7 @@ def build_executor_for_turn(
         model=llm,
         tools=tools if tools else [],
         prompt=trimming_prompt,
+        checkpointer=checkpointer,
     )
 
 

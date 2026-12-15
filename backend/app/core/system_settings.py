@@ -38,6 +38,16 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "description": "Maximum delay between retries in seconds",
         "min": 1.0, "max": 120.0,
     },
+    "llm_request_timeout_seconds": {
+        "type": "int", "group": "Resilience", "label": "Model Response Timeout (s)",
+        "description": "Longest silence from an OpenAI-compatible server before failing or falling back",
+        "min": 5, "max": 1800,
+    },
+    "model_thinking": {
+        "type": "str", "group": "Resilience", "label": "Model Thinking (JSON)",
+        "description": "Per model ('*' for all): voice, tool_selection, memory_extraction, chat, "
+                       "background set to 'on', 'off' or 'default'",
+    },
     "circuit_breaker_failure_threshold": {
         "type": "int", "group": "Resilience", "label": "Circuit Breaker Failure Threshold",
         "description": "Number of failures before circuit opens",
@@ -117,6 +127,27 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "type": "int", "group": "Memory", "label": "Max Deferral Under Memory Pressure (min)",
         "description": "Background model work waits at most this long while memory is tight",
         "min": 0, "max": 1440,
+    },
+    "background_interrupt_inference": {
+        "type": "bool", "group": "Memory", "label": "Interrupt Background Agents",
+        "description": "Stop a background agent's model call when you need the model, then send it again",
+    },
+    "memory_search_mode": {
+        "type": "str", "group": "Memory", "label": "Memory Search",
+        "description": "'hybrid' (meaning and keywords), 'semantic' or 'keyword'",
+    },
+    "memory_auto_delete_enabled": {
+        "type": "bool", "group": "Memory", "label": "Automatic Memory Deletion",
+        "description": "Let maintenance merge and delete old memories. Critical ones are always kept",
+    },
+    "memory_maintenance_dry_run": {
+        "type": "bool", "group": "Memory", "label": "Maintenance Dry Run",
+        "description": "Nightly maintenance only reports what it would do",
+    },
+    "memory_critical_limit": {
+        "type": "int", "group": "Memory", "label": "Critical Memories Per Agent",
+        "description": "Critical memories are always in context, so their number is limited",
+        "min": 1, "max": 200,
     },
     "memory_decay_half_life_days": {
         "type": "int", "group": "Memory", "label": "Decay Half-Life (days)",
@@ -294,6 +325,13 @@ class SystemSettings:
         for key in updates:
             if key not in SETTINGS_SCHEMA:
                 raise ValueError(f"Unknown setting: {key}")
+        if updates.get("model_thinking"):
+            from app.core.thinking import parse_policy
+
+            try:
+                parse_policy(str(updates["model_thinking"]))
+            except ValueError as e:
+                raise ValueError(f"model_thinking: {e}") from e
 
         # Load existing config row
         result = await db.execute(
@@ -333,6 +371,8 @@ class SystemSettings:
                 return int(value)
             elif t == "float":
                 return float(value)
+            elif t == "bool":  # bool("false") is True, so read the text
+                return value if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
             return str(value)
         except (ValueError, TypeError):
             return value

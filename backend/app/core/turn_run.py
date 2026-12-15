@@ -1,0 +1,94 @@
+"""One agent turn that can be retried without repeating its tools.
+
+The graph keeps a checkpoint, in memory and only for this turn. After a failed
+model call, a retry (on the same model or a fallback) continues from the saved
+messages, so tool results are kept. If a tool itself was interrupted, nobody can
+know whether it took effect, so the turn stops instead.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.core.chat_models import EmptyCompletionError
+
+
+class UnsafeToRetry(RuntimeError):
+    """Retrying could run a tool a second time."""
+
+
+class TurnRun:
+    def __init__(self):
+        self.saver = InMemorySaver()
+        self._config = {"configurable": {"thread_id": uuid.uuid4().hex}}
+        self._started = False
+
+    def config(self, **extra: Any) -> dict[str, Any]:
+        return {**self._config, **extra}
+
+    def start_over(self, **extra: Any) -> dict[str, Any]:
+        """Config for a run that shares nothing with the earlier attempts."""
+        self._config = {"configurable": {"thread_id": uuid.uuid4().hex}}
+        return self.config(**extra)
+
+    async def next_input(self, executor: Any, messages: list[BaseMessage]) -> dict | None:
+        """What to invoke ``executor`` with: the messages, or None to continue."""
+        if not self._started:
+            self._started = True
+            return {"messages": messages}
+        if not hasattr(executor, "aget_state"):  # a CLI agent or a chain without tools
+            if getattr(executor, "acts_outside_graph", False):
+                raise UnsafeToRetry("the CLI agent may already have made changes")
+            return {"messages": messages}
+        state = await executor.aget_state(self._config)
+        if not state.values.get("messages"):
+            return {"messages": messages}
+        if "tools" in state.next:
+            raise UnsafeToRetry("a tool was interrupted and may already have taken effect")
+        return None
+
+    async def tools_done(self, executor: Any, messages: list[BaseMessage]) -> list[str]:
+        """Names of the tools that have returned in this turn."""
+        if not hasattr(executor, "aget_state"):
+            return []
+        state = await executor.aget_state(self._config)
+        return tool_names(state.values.get("messages") or [], len(messages))
+
+
+def tool_names(messages: list[BaseMessage], already: int) -> list[str]:
+    return list(dict.fromkeys(m.name or "a tool" for m in messages[already:] if isinstance(m, ToolMessage)))
+
+
+def reply_text(messages: list[BaseMessage], already: int) -> str:
+    """The turn's last non-empty reply. Skips the history, which holds older replies."""
+    for msg in reversed(messages[already:]):
+        if isinstance(msg, AIMessage) and msg.content:
+            if isinstance(msg.content, list):
+                text = "\n".join(
+                    b.get("text", "") for b in msg.content if isinstance(b, dict) and b.get("type") == "text"
+                )
+            else:
+                text = str(msg.content)
+            if text.strip():
+                return text
+    return ""
+
+
+def no_reply(tools: list[str]) -> tuple[str, bool]:
+    """(message, is_error) for a turn in which the model wrote nothing."""
+    if tools:
+        return f"The model gave no summary, but these tools ran: {', '.join(tools)}. They were not repeated.", False
+    return "The model returned an empty answer, and no tools ran. Please try again.", True
+
+
+def failure_text(error: BaseException, tools: list[str]) -> str:
+    """Error text that says what already happened, so it isn't asked for twice."""
+    text = str(error) or type(error).__name__
+    return f"{text} (already done in this turn: {', '.join(tools)})" if tools else text
+
+
+__all__ = ["EmptyCompletionError", "TurnRun", "UnsafeToRetry", "failure_text", "no_reply", "reply_text", "tool_names"]

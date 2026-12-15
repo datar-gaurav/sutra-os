@@ -451,6 +451,7 @@ class LLMProviderResponse(BaseModel):
 class ChatRequest(BaseModel):
     agent_id: str
     message: str
+    input_mode: Literal["text", "voice"] = "text"  # spoken turns skip model thinking by default
     conversation_id: str | None = None
     purpose_override_id: str | None = None
 
