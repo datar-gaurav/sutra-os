@@ -27,6 +27,9 @@ def _input_schema(tool: Any) -> Dict[str, Any]:
         schema = getattr(tool, "inputSchema", None)
     return schema or {}
 
+_TOOL_TIMEOUT_SECONDS = 300
+
+
 class MCPManager:
     """Manages connections to MCP servers and tool discovery."""
 
@@ -110,7 +113,10 @@ class MCPManager:
             if server.transport_type in ["streamable_http", "streamable-http"]:
                 # Use official Streamable HTTP client
                 # We need a client with the right headers
-                async with httpx.AsyncClient(headers=server.headers) as http_client:
+                # httpx's own limit is 5 s between bytes. A tool that took longer lost its
+                # answer, and the library then waited for it forever.
+                timeout = httpx.Timeout(30, read=_TOOL_TIMEOUT_SECONDS + 30)
+                async with httpx.AsyncClient(headers=server.headers, timeout=timeout) as http_client:
                     # mcp 1.x yields (read, write, get_session_id); 2.x yields (read, write)
                     async with streamable_http_client(url=server.url, http_client=http_client) as streams:
                         read, write = streams[0], streams[1]
@@ -193,7 +199,12 @@ class MCPManager:
             raise Exception(f"MCP Server {server_id} is not connected.")
         
         # Ensure arguments are NOT nested if they are already top-level
-        result = await session.call_tool(tool_name, arguments)
+        try:
+            result = await asyncio.wait_for(session.call_tool(tool_name, arguments), _TOOL_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise TimeoutError(
+                f"MCP tool {tool_name} gave no answer in {_TOOL_TIMEOUT_SECONDS} s; it may still have taken effect"
+            ) from None
         return result.content
 
     def get_all_mcp_tools_metadata(self) -> List[Dict[str, Any]]:

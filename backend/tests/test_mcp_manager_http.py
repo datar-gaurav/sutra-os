@@ -183,3 +183,40 @@ async def test_start_reports_connection_failure():
     with patch.object(routes, "mcp_manager", manager):
         out = await routes.start_mcp_server("srv-2", db)
     assert out["status"] == "error" and db.row.status == "error" and db.row.tools == []
+
+
+@pytest.mark.parametrize("limit", [300, 1])
+async def test_a_slow_tool_is_waited_for_and_never_hangs(limit, monkeypatch, unused_tcp_port):
+    """httpx gives up after 5 s without bytes, which used to leave the call hanging forever."""
+    import uvicorn
+    from mcp.server.fastmcp import FastMCP
+
+    slow = FastMCP("slow")
+
+    @slow.tool()
+    async def send() -> str:
+        await asyncio.sleep(5.5)
+        return "sent"
+
+    web = uvicorn.Server(uvicorn.Config(slow.streamable_http_app(), port=unused_tcp_port, log_level="error"))
+    serving = asyncio.create_task(web.serve())
+    while not web.started:
+        await asyncio.sleep(0.05)
+    monkeypatch.setattr(mm, "_TOOL_TIMEOUT_SECONDS", limit)
+    manager = mm.MCPManager()
+    server = SimpleNamespace(id="s-1", name="slow", transport_type="streamable_http",
+                             url=f"http://127.0.0.1:{unused_tcp_port}/mcp", headers=None,
+                             command=None, args=None, env_vars=None, is_active=True)
+    try:
+        await manager.connect_server(server)
+        assert await manager.wait_connected("s-1")
+        call = asyncio.wait_for(manager.call_tool("s-1", "send", {}), 12)
+        if limit == 1:
+            with pytest.raises(TimeoutError, match="may still have taken effect"):
+                await call
+        else:
+            assert (await call)[0].text == "sent"
+    finally:
+        await manager.disconnect_server("s-1")
+        web.should_exit = web.force_exit = True
+        await serving
