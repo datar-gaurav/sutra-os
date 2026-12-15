@@ -16,6 +16,12 @@ logger = logging.getLogger(__name__)
 # Schema: key → (type, group, label, description)
 # This is the canonical list of all settings configurable from the UI.
 SETTINGS_SCHEMA: dict[str, dict] = {
+    # ── Privacy ─────────────────────────────────────────────────────────────
+    "execution_profile": {
+        "type": "str", "group": "Privacy", "label": "System Execution Profile",
+        "description": "'standard', or 'private_local' to keep every agent and background job on this machine",
+    },
+
     # ── Resilience ──────────────────────────────────────────────────────────
     "llm_retry_max_retries": {
         "type": "int", "group": "Resilience", "label": "LLM Retry Max Attempts",

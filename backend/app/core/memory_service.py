@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.execution_profile import agents_are_private, profile_scope
 from app.core.embeddings import embedding_service
 from app.models.memory import Memory, MemoryTier, MemoryType
 
@@ -351,8 +352,11 @@ class MemoryService:
                     stats["consolidated"] += 1
                 continue
 
-            # Summarize the batch into a single archival memory
-            summary = await self._summarize_memories(memories)
+            # Summarize the batch into a single archival memory. Shared memories
+            # (agent_id None) count as private if any agent is.
+            private = await agents_are_private(db, [agent_id] if agent_id else None)
+            with profile_scope(private):
+                summary = await self._summarize_memories(memories)
             if summary:
                 source_ids = [m.id for m in memories]
                 await self.save(
@@ -393,6 +397,7 @@ class MemoryService:
     async def _summarize_memories(self, memories: list[Memory]) -> str | None:
         """LLM-summarize a batch of memories into a single consolidated memory."""
         try:
+            from app.core.execution_profile import background_model, is_private
             from app.core.llm_registry import llm_registry
             from langchain_core.messages import HumanMessage
 
@@ -403,11 +408,14 @@ class MemoryService:
                 f"{content_list}"
             )
 
-            llm = llm_registry.get_chat_model(provider="groq", model="llama-3.1-8b-instant")
+            provider, model = background_model("groq", "llama-3.1-8b-instant")
+            llm = llm_registry.get_chat_model(provider=provider, model=model)
             response = await llm.ainvoke([HumanMessage(content=prompt)])
             return response.content.strip() if hasattr(response, "content") else str(response)
         except Exception as e:
             logger.debug(f"Memory consolidation summarization failed: {e}")
+            if is_private():
+                return None  # keep the originals until a local model can summarize them
             # Fallback: just concatenate
             contents = [m.content for m in memories[:5]]
             return " | ".join(contents)

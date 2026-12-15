@@ -114,6 +114,10 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Tracing init wrapper failed: {e}")
 
+    # Backstop for the private_local profile: refuse outbound requests
+    from app.core.execution_profile import install_network_guard
+    install_network_guard()
+
     # Create database tables (dev mode — use Alembic migrations in production)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

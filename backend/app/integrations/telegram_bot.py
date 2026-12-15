@@ -163,6 +163,7 @@ async def _route_with_history(
         # Route to agent with history and db (enables memory injection)
         response = await orchestrator.route_message(
             agent_id=agent_id,
+            reply_channel="Telegram",
             message=message,
             chat_history=chat_history,
             db=db,

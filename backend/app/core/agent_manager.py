@@ -136,6 +136,8 @@ class AgentManager:
                 "secondary_model": agent.secondary_model,
                 "fallback_provider": agent.fallback_provider,
                 "fallback_model": agent.fallback_model,
+                "execution_profile": agent.execution_profile,
+                "capabilities": agent.capabilities,
                 "telegram_enabled": agent.telegram_enabled,
                 "telegram_chat_id": agent.telegram_chat_id,
                 "online_notification_enabled": agent.online_notification_enabled,

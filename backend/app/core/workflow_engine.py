@@ -178,7 +178,44 @@ async def _invoke_agent(
     return f"[Error after {max_retries + 1} attempts: {last_error}]"
 
 
+def _agent_ids_in(value: Any) -> set[str]:
+    """Every agent id mentioned anywhere in a workflow definition."""
+    if isinstance(value, dict):
+        found = {v for k, v in value.items() if k in ("agent_id", "agentId") and isinstance(v, str)}
+        for v in value.values():
+            found |= _agent_ids_in(v)
+        for k in ("agent_ids", "agentIds", "participant_agent_ids"):
+            found |= {a for a in value.get(k) or [] if isinstance(a, str)}
+        return found
+    if isinstance(value, list):
+        return set().union(*(_agent_ids_in(v) for v in value)) if value else set()
+    return set()
+
+
 async def execute_workflow_enhanced(
+    workflow_id: str,
+    initial_input: str = "",
+    current_depth: int = 0,
+    progress_callback: Callable[[list], Any] | None = None,
+) -> dict[str, Any]:
+    """Execute a workflow; see ``_execute_workflow`` for the node types.
+
+    One agent's output feeds the next node, so a workflow with a private agent
+    in it runs under private_local from start to finish.
+    """
+    from app.core.execution_profile import agents_are_private, profile_scope
+    from app.db.session import async_session_factory
+    from app.models.workflow import Workflow
+
+    async with async_session_factory() as db:
+        workflow = await db.get(Workflow, workflow_id)
+        ids = _agent_ids_in(workflow.definition or {}) if workflow else set()
+        private = await agents_are_private(db, ids)
+    with profile_scope(private):
+        return await _execute_workflow(workflow_id, initial_input, current_depth, progress_callback)
+
+
+async def _execute_workflow(
     workflow_id: str,
     initial_input: str = "",
     current_depth: int = 0,

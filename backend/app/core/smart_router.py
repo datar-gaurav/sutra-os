@@ -5,6 +5,7 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.execution_profile import is_private, model_is_local
 from app.core.tracing import set_attrs, span
 from app.core.usage_tracker import check_capacity
 from app.models.llm_purpose import LLMPurpose
@@ -79,6 +80,12 @@ async def resolve_model(
             if (provider, model) in exclude:
                 rejection_reasons.append(
                     f"P{i} {provider}/{model}: skipped (failed at runtime)"
+                )
+                continue
+
+            if is_private() and not model_is_local(provider, model):
+                rejection_reasons.append(
+                    f"P{i} {provider}/{model}: not local (private_local profile)"
                 )
                 continue
 

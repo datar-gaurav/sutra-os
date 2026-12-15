@@ -239,7 +239,20 @@ async def _generate_summary(discussion: Discussion, moderator_agent_id: str | No
 class DiscussionEngine:
     """Runs multi-agent discussions turn by turn, streaming events."""
 
-    async def run(
+    async def run(self, discussion_id: str) -> AsyncGenerator[dict, None]:
+        """Run under private_local if any participant is private: they all read the transcript."""
+        from app.core.execution_profile import agents_are_private, profile_scope
+
+        async with async_session_factory() as db:
+            row = await db.get(Discussion, discussion_id)
+            private = bool(row) and await agents_are_private(
+                db, [*row.participant_agent_ids, row.moderator_agent_id]
+            )
+        with profile_scope(private):
+            async for event in self._run(discussion_id):
+                yield event
+
+    async def _run(
         self,
         discussion_id: str,
     ) -> AsyncGenerator[dict, None]:

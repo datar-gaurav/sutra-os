@@ -6,6 +6,7 @@ from apscheduler.triggers.cron import CronTrigger
 import httpx
 import pytz
 from sqlalchemy import select
+from app.core.execution_profile import agents_are_private, profile_scope
 from app.db.session import async_session_factory
 from app.models.batch_job import BatchJob, BatchJobRun
 from app.models.workflow import Workflow
@@ -138,6 +139,12 @@ async def execute_job(job_id: str):
             output_text = f"Error: {str(e)}"
             
         await db.commit()
+
+        # A private agent's output stays here; it is kept in the job's run only.
+        if job.execution_type == "prompt" and await agents_are_private(db, [job.target_id]):
+            if job.notify_email or job.notify_telegram_chat_id:
+                print(f"[Scheduler] Job {job.id}: private agent, so no email or Telegram delivery")
+            return
 
         # Send email notification if configured
         if job.last_run_status == "success" and job.notify_email:
@@ -624,7 +631,8 @@ async def expire_pending_approvals():
             ctx = req.context or {}
             if not ctx.get("_expiry_warned"):
                 minutes_left = int((req.expires_at.timestamp() - now.timestamp()) / 60)
-                await _send_expiry_warning(req, minutes_left)
+                with profile_scope(await agents_are_private(db, [req.requester_agent_id])):
+                    await _send_expiry_warning(req, minutes_left)
                 ctx["_expiry_warned"] = True
                 req.context = ctx
         if expiring_soon:
@@ -651,7 +659,8 @@ async def expire_pending_approvals():
                 )
             )
             for req in expired_result.scalars().all():
-                await _send_expiry_notification(req)
+                with profile_scope(await agents_are_private(db, [req.requester_agent_id])):
+                    await _send_expiry_notification(req)
 
 
 async def _send_expiry_warning(req, minutes_left: int):
@@ -737,7 +746,11 @@ async def run_evolve_daily_analysis():
     """Scheduled job: run Evolve daily analysis."""
     try:
         from app.core.evolve_service import run_daily_analysis
-        run = await run_daily_analysis()
+        # It sends error logs, which can quote any agent's conversations.
+        async with async_session_factory() as db:
+            private = await agents_are_private(db)
+        with profile_scope(private):
+            run = await run_daily_analysis()
         print(f"[Scheduler] Evolve daily analysis: {run.suggestions_generated} suggestions, status={run.status}")
     except Exception as e:
         print(f"[Scheduler] Evolve daily analysis failed: {e}")
@@ -905,7 +918,9 @@ async def run_project_compaction():
         from app.core.project_memory_service import compact_all_projects
 
         async with async_session_factory() as db:
-            stats = await compact_all_projects(db)
+            # Projects can hold any agent's decisions and conversations.
+            with profile_scope(await agents_are_private(db)):
+                stats = await compact_all_projects(db)
             await db.commit()
 
         print(f"[Scheduler] Project compaction: {stats}")

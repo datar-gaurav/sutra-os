@@ -14,6 +14,15 @@ logger = logging.getLogger(__name__)
 # Each entry: (description, SQL)
 # Uses PostgreSQL "ADD COLUMN IF NOT EXISTS" (supported in PG 9.6+).
 MIGRATIONS: list[tuple[str, str]] = [
+    # ── S1: execution profiles ───────────────────────────────────────────────
+    (
+        "agents.execution_profile",
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS execution_profile VARCHAR(20) NOT NULL DEFAULT 'standard'",
+    ),
+    (
+        "agents.capabilities",
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS capabilities JSON",
+    ),
     # ── S1: several endpoints per provider type ─────────────────────────────
     (
         "llm_providers.context_window",

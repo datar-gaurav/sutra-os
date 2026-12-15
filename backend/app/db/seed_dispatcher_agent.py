@@ -129,6 +129,8 @@ async def seed_dispatcher_agent(db: AsyncSession) -> None:
             "secondary_model": agent.secondary_model,
             "fallback_provider": agent.fallback_provider,
             "fallback_model": agent.fallback_model,
+            "execution_profile": agent.execution_profile,
+            "capabilities": agent.capabilities,
             "max_tool_calls_per_run": agent.max_tool_calls_per_run,
         }
         await agent_manager.start_agent(agent_info)

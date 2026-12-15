@@ -10,6 +10,13 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.execution_profile import (
+    agent_is_private,
+    capability_granted,
+    profile_scope,
+    require_local_model,
+    tracing_refusal,
+)
 from app.core.agent_manager import agent_manager
 from app.core.callbacks import UsageCallbackHandler
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
@@ -234,7 +241,7 @@ class Orchestrator:
                     purpose_id, estimated_tokens, db, exclude=exclude
                 )
             except Exception as e:
-                raise RuntimeError(f"Smart routing failed: {e}")
+                raise RuntimeError(f"Smart routing failed: {e}") from e
 
             from app.core.cli_agent_executor import CLI_PROVIDERS, build_cli_executor
 
@@ -262,6 +269,10 @@ class Orchestrator:
             return executor, provider, model, refresh_hours
 
         # Legacy path: assemble per-turn executor from the cached shell
+        if not purpose_id:
+            # Covers an agent whose endpoint was moved off this machine, or whose
+            # profile was tightened, after its model client was built.
+            require_local_model(info.get("llm_provider", ""), info.get("llm_model", ""))
         executor = build_executor_for_turn(shell, loaded_skills=loaded_skills)
         return executor, None, None, 24
 
@@ -321,8 +332,36 @@ class Orchestrator:
         chat_history: list[dict] | None = None,
         db: AsyncSession | None = None,
         purpose_override_id: str | None = None,
+        reply_channel: str | None = None,
     ) -> dict[str, Any]:
-        """Route a message to a specific agent and return the response."""
+        """Route a message to a specific agent and return the response.
+
+        ``reply_channel`` names the outside service the caller will post the
+        reply to, if any; agents on the private_local profile refuse those.
+        """
+        info = agent_manager.get_info(agent_id) or {}
+        private = agent_is_private(info)
+        if reply_channel and private:
+            return {
+                "output": f"This agent is private to its machine and can't reply through {reply_channel}.",
+                "error": True,
+            }
+        with profile_scope(private, info):
+            refusal = tracing_refusal()
+            if refusal:
+                return {"output": refusal, "error": True}
+            return await self._route_message_impl(
+                agent_id, message, chat_history, db, purpose_override_id=purpose_override_id,
+            )
+
+    async def _route_message_impl(
+        self,
+        agent_id: str,
+        message: str,
+        chat_history: list[dict] | None = None,
+        db: AsyncSession | None = None,
+        purpose_override_id: str | None = None,
+    ) -> dict[str, Any]:
         info = agent_manager.get_info(agent_id)
         if not info:
             return {
@@ -336,7 +375,8 @@ class Orchestrator:
             budget_error = await self._check_daily_token_budget(agent_id, db)
             if budget_error:
                 return {"output": budget_error, "error": True}
-            memory_context = await _fetch_memory_context(agent_id, message, db)
+            if capability_granted(info, "memory_read"):
+                memory_context = await _fetch_memory_context(agent_id, message, db)
 
         # Per-turn skill routing (honors SKILL_ROUTING_ENABLED + per-agent override)
         loaded_skills = await self._route_skills(agent_id, message, db)
@@ -590,6 +630,25 @@ class Orchestrator:
         purpose_override_id: str | None = None,
     ):
         """Stream a response from an agent, yielding chunks."""
+        info = agent_manager.get_info(agent_id) or {}
+        with profile_scope(agent_is_private(info), info):
+            refusal = tracing_refusal()
+            if refusal:
+                yield {"type": "error", "content": refusal}
+                return
+            async for chunk in self._traced_stream(
+                agent_id, message, chat_history, db, purpose_override_id,
+            ):
+                yield chunk
+
+    async def _traced_stream(
+        self,
+        agent_id: str,
+        message: str,
+        chat_history: list[dict] | None,
+        db: AsyncSession | None,
+        purpose_override_id: str | None,
+    ):
         with span(
             "orchestrator.chat_turn",
             agent_id=str(agent_id),
@@ -625,7 +684,8 @@ class Orchestrator:
             if budget_error:
                 yield {"type": "error", "content": budget_error}
                 return
-            memory_context = await _fetch_memory_context(agent_id, message, db)
+            if capability_granted(info, "memory_read"):
+                memory_context = await _fetch_memory_context(agent_id, message, db)
 
         # Per-turn skill routing
         loaded_skills = await self._route_skills(agent_id, message, db)

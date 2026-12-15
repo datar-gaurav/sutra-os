@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import ChatRequest, ChatResponse
 from app.composed_agents.runner import run_once as composed_run_once
+from app.core.execution_profile import agent_is_private, profile_scope
 from app.core.agent_manager import agent_manager
 from app.core.conversation_window import get_windowed_history
 from app.core.orchestrator import orchestrator
@@ -244,7 +245,8 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     await db.flush()
 
     # Load chat history (windowed — summary + recent messages for long conversations)
-    chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
+    with profile_scope(agent_is_private(agent)):
+        chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
 
     # Prepend switch notice to message if project changed
     effective_message = payload.message
@@ -349,7 +351,8 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     await db.flush()
 
     # Load chat history (windowed — summary + recent messages for long conversations)
-    chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
+    with profile_scope(agent_is_private(agent)):
+        chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
 
     conversation_id = conversation.id
     agent_id = payload.agent_id

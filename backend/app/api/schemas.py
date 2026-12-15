@@ -1,6 +1,7 @@
 """Pydantic schemas for API request/response validation."""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import AnyHttpUrl, BaseModel, EmailStr, Field, field_validator
 
@@ -182,6 +183,15 @@ class LLMPurposeResponse(BaseModel):
 
 # ─── Agent Schemas ────────────────────────────────────────────────────────────
 
+def _validate_capabilities(value: dict[str, bool] | None) -> dict[str, bool] | None:
+    from app.core.execution_profile import CAPABILITIES
+
+    unknown = set(value or {}) - CAPABILITIES
+    if unknown:
+        raise ValueError(f"Unknown capabilities: {', '.join(sorted(unknown))}")
+    return value
+
+
 class AgentCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     description: str | None = None
@@ -209,6 +219,11 @@ class AgentCreate(BaseModel):
     auto_approve_below: str | None = None  # null | "low" | "medium"
     max_tool_calls_per_run: int = 0  # 0 = unlimited
     max_tokens_per_day: int = 0  # 0 = unlimited
+    # Privacy
+    execution_profile: Literal["standard", "private_local"] = "standard"
+    capabilities: dict[str, bool] | None = None
+
+    _check_capabilities = field_validator("capabilities")(_validate_capabilities)
     # Voice
     voice_enabled: bool = False
     voice_id: str | None = None
@@ -270,6 +285,11 @@ class AgentUpdate(BaseModel):
     auto_approve_below: str | None = None
     max_tool_calls_per_run: int | None = None
     max_tokens_per_day: int | None = None
+    # Privacy
+    execution_profile: Literal["standard", "private_local"] | None = None
+    capabilities: dict[str, bool] | None = None
+
+    _check_capabilities = field_validator("capabilities")(_validate_capabilities)
     # Voice
     voice_enabled: bool | None = None
     voice_id: str | None = None
@@ -316,6 +336,9 @@ class AgentResponse(BaseModel):
     auto_approve_below: str | None = None
     max_tool_calls_per_run: int = 0
     max_tokens_per_day: int = 0
+    # Privacy
+    execution_profile: str = "standard"
+    capabilities: dict[str, bool] | None = None
     # Voice
     voice_enabled: bool = False
     voice_id: str | None = None

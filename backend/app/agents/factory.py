@@ -25,6 +25,13 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import BaseTool
 from langgraph.prebuilt import create_react_agent
 
+from app.core.execution_profile import (
+    agent_is_private,
+    allowed_tool_ids,
+    guard_tools,
+    is_private,
+    profile_scope,
+)
 from app.core.llm_registry import llm_registry
 from app.core.token_guard import get_context_limit, trim_messages_to_fit
 from app.skills.loader import LoadedSkill
@@ -51,6 +58,7 @@ class AgentShell:
     max_context: int = 4096
     is_placeholder: bool = False         # True when no static LLM (purpose-based)
     supports_tools: bool = True
+    private: bool = False                # LLM was built under private_local
 
 
 @dataclass
@@ -121,6 +129,10 @@ def _resolve_llm(agent_config: dict[str, Any]) -> tuple[Any | None, str]:
         )
         return None, effective_provider
 
+    if is_private():
+        # A private turn fails visibly; it never moves to another model.
+        return llm, effective_provider
+
     fallbacks = []
     for prov_key, mod_key in (("secondary_provider", "secondary_model"),
                               ("fallback_provider", "fallback_model")):
@@ -148,7 +160,9 @@ def build_agent_shell(agent_config: dict[str, Any]) -> AgentShell:
     base_prompt = agent_config.get("system_prompt") or "You are a helpful AI assistant."
     base_tool_ids = list(agent_config.get("enabled_tools") or [])
 
-    llm, effective_provider = _resolve_llm(agent_config)
+    private = agent_is_private(agent_config)
+    with profile_scope(private):
+        llm, effective_provider = _resolve_llm(agent_config)
     supports_tools = bool(effective_provider) and llm_registry.provider_supports_tools(effective_provider)
     max_context = get_context_limit(effective_provider, agent_config.get("llm_model", ""))
 
@@ -162,6 +176,7 @@ def build_agent_shell(agent_config: dict[str, Any]) -> AgentShell:
         max_context=max_context,
         is_placeholder=(llm is None),
         supports_tools=supports_tools,
+        private=private,
     )
 
 
@@ -187,6 +202,10 @@ def build_executor_for_turn(
         A LangGraph React agent (or a simple chain for non-tool-calling providers).
     """
     llm = llm_override or shell.llm
+    if llm is not None and llm_override is None and is_private() and not shell.private:
+        # Built for a standard agent, possibly with cloud fallbacks. Rebuild it
+        # under the active profile, which refuses anything that isn't local.
+        llm, _ = _resolve_llm(shell.agent_config)
     if llm is None:
         # Still a placeholder — fall through to the runtime resolver
         return _PurposeOnlyPlaceholder(agent_config=shell.agent_config, shell=shell)
@@ -203,7 +222,7 @@ def build_executor_for_turn(
     else:
         final_prompt = shell.base_prompt
 
-    # Tools = base ∪ skill tools ∪ ask_agent (always available for delegation)
+    # Tools = base ∪ skill tools ∪ ask_agent (when the agent may delegate)
     tool_ids: list[str] = list(shell.base_tool_ids)
     if loaded_skills:
         for s in loaded_skills:
@@ -212,12 +231,17 @@ def build_executor_for_turn(
         if any(s.has_files for s in loaded_skills):
             tool_ids.append("read_skill_file")
     tool_ids.append("ask_agent")
-    tool_ids = list(dict.fromkeys(tool_ids))
+    tool_ids = allowed_tool_ids(list(dict.fromkeys(tool_ids)), shell.agent_config)
 
     if not supports_tools:
         return _build_simple_chain(llm, final_prompt)
 
-    tools: list[BaseTool] = get_tools_by_ids(tool_ids, agent_id=shell.agent_id)
+    tools: list[BaseTool] = guard_tools(
+        # Memory tools come as a set, so filter again after they are built.
+        [t for t in get_tools_by_ids(tool_ids, agent_id=shell.agent_id)
+         if allowed_tool_ids([t.name], shell.agent_config)],
+        shell.agent_config,
+    )
     max_context = (
         get_context_limit(provider, shell.agent_config.get("llm_model", "")) or shell.max_context
     )

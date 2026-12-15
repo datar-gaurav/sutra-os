@@ -167,6 +167,9 @@ class LLMRegistry:
         tags = [f"provider:{provider}", f"model:{model}"]
         ptype = self.provider_type(provider)
 
+        from app.core.execution_profile import require_local_model
+        require_local_model(provider, model)
+
         if ptype == "ollama":
             from app.core.ollama_options import model_options
 

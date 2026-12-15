@@ -22,6 +22,14 @@ class Settings(BaseSettings):
     # Redis
     redis_url: str = "redis://localhost:6379/0"
 
+    # Execution profile for the whole system: "standard" or "private_local".
+    # private_local applies to every agent and background job; agents can also
+    # opt in one by one.
+    execution_profile: str = "standard"
+    # Hosts besides this machine that private turns may contact (comma-separated).
+    # "mlflow" is the tracing container of the bundled Compose file.
+    private_local_allowed_hosts: str = "mlflow"
+
     # Ollama
     ollama_base_url: str = "http://localhost:11434"
     # JSON object of per-model options, keyed by Ollama model name (a key without

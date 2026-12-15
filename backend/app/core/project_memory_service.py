@@ -483,6 +483,7 @@ async def compact_all_projects(db: AsyncSession) -> dict:
 async def _summarize_with_figure_safety(memories: list[Memory]) -> str | None:
     """Summarize memories, preserving numbers/figures."""
     try:
+        from app.core.execution_profile import background_model
         from app.core.llm_registry import llm_registry
         from langchain_core.messages import HumanMessage
 
@@ -494,17 +495,22 @@ async def _summarize_with_figure_safety(memories: list[Memory]) -> str | None:
             f"{content_list}"
         )
 
-        llm = llm_registry.get_chat_model(provider="groq", model="llama-3.1-8b-instant")
+        provider, model = background_model("groq", "llama-3.1-8b-instant")
+        llm = llm_registry.get_chat_model(provider=provider, model=model)
         response = await llm.ainvoke([HumanMessage(content=prompt)])
         return response.content.strip() if hasattr(response, "content") else str(response)
     except Exception as e:
         logger.debug(f"Figure-safe summarization failed: {e}")
+        from app.core.execution_profile import is_private
+        if is_private():
+            return None  # keep the originals until a local model can summarize them
         return " | ".join(m.content for m in memories[:5])
 
 
 async def _summarize_conversation(content: str, title: str | None) -> str | None:
     """Summarize a conversation into a compact memory."""
     try:
+        from app.core.execution_profile import background_model
         from app.core.llm_registry import llm_registry
         from langchain_core.messages import HumanMessage
 
@@ -514,7 +520,8 @@ async def _summarize_conversation(content: str, title: str | None) -> str | None
             f"{content[:3000]}"
         )
 
-        llm = llm_registry.get_chat_model(provider="groq", model="llama-3.1-8b-instant")
+        provider, model = background_model("groq", "llama-3.1-8b-instant")
+        llm = llm_registry.get_chat_model(provider=provider, model=model)
         response = await llm.ainvoke([HumanMessage(content=prompt)])
         return response.content.strip() if hasattr(response, "content") else str(response)
     except Exception as e:

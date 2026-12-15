@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import httpx
 from sqlalchemy import select
 
+from app.core.execution_profile import agents_are_private, is_local_url, is_private, profile_scope
 from app.db.session import async_session_factory
 from app.models.webhook import DeliveryStatus, WebhookDelivery, WebhookSubscription
 
@@ -53,6 +54,17 @@ async def dispatch_event(
     if not matching:
         return
 
+    agent_id = agent_id or payload.get("agent_id")
+    async with async_session_factory() as db:
+        private = is_private() or await agents_are_private(db, [agent_id] if agent_id else None)
+    if private:
+        matching = [s for s in matching if is_local_url(s.url)]
+        # Alert context can quote conversations.
+        payload = {k: v for k, v in payload.items() if k != "context"}
+        if not matching:
+            logger.info("Webhook %s not sent: private_local allows local URLs only", event_type)
+            return
+
     envelope = {
         "event": event_type,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -61,8 +73,9 @@ async def dispatch_event(
     if agent_id:
         envelope["agent_id"] = agent_id
 
-    tasks = [_deliver(sub, event_type, envelope) for sub in matching]
-    await asyncio.gather(*tasks, return_exceptions=True)
+    with profile_scope(private):
+        tasks = [_deliver(sub, event_type, envelope) for sub in matching]
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _matches(sub: WebhookSubscription, event_type: str, agent_id: str | None) -> bool:
