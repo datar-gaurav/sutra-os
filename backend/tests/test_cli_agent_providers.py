@@ -25,7 +25,7 @@ from app.core.cli_agent_executor import (
     _split_tools,
     render_prompt,
 )
-from app.core.orchestrator import _is_retriable_llm_error
+from app.core.model_errors import is_retriable
 
 WORKER = Path(__file__).resolve().parents[2] / "scripts" / "fleet_worker.py"
 TOKEN = "test-token"
@@ -234,14 +234,14 @@ async def test_usage_limit_is_retriable_so_purpose_falls_back(worker):
     ex = ClaudeCodeExecutor(agent_id="agent-3", model="sonnet")
     with pytest.raises(ClaudeCodeError) as e:
         await _collect(ex, [HumanMessage("LIMIT")])
-    assert "rate limit" in str(e.value) and _is_retriable_llm_error(e.value)
+    assert "rate limit" in str(e.value) and is_retriable(e.value)
 
 
 async def test_not_logged_in_is_explained(worker):
     ex = ClaudeCodeExecutor(agent_id="agent-4", model="sonnet")
     with pytest.raises(ClaudeCodeError) as e:
         await _collect(ex, [HumanMessage("LOGIN")])
-    assert "not logged in" in str(e.value) and _is_retriable_llm_error(e.value)
+    assert "not logged in" in str(e.value) and is_retriable(e.value)
 
 
 async def test_worker_offline_is_retriable(monkeypatch):
@@ -250,7 +250,7 @@ async def test_worker_offline_is_retriable(monkeypatch):
     ex = ClaudeCodeExecutor(agent_id="agent-5", model="sonnet")
     with pytest.raises(ClaudeCodeError) as e:
         await _collect(ex, [HumanMessage("hi")])
-    assert _is_retriable_llm_error(e.value)
+    assert is_retriable(e.value)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -324,9 +324,22 @@ async def test_codex_usage_limit_falls_back(worker):
     ex = CodexExecutor(agent_id="agent-10", model="default")
     with pytest.raises(ClaudeCodeError) as e:
         await _collect(ex, [HumanMessage("LIMIT")])
-    assert "Codex rate limit" in str(e.value) and _is_retriable_llm_error(e.value)
+    assert "Codex rate limit" in str(e.value) and is_retriable(e.value)
 
 
 async def test_codex_models_come_from_worker(worker):
     models = await fetch_codex_models()
     assert [m["id"] for m in models] == ["default", "gpt-test"]
+
+
+def test_a_cli_agent_that_already_used_a_tool_is_not_replaced():
+    from app.core.cli_agent_executor import _Run
+
+    ex = ClaudeCodeExecutor(agent_id="agent-x", model="sonnet")
+    for acted in (False, True):
+        with pytest.raises(ClaudeCodeError) as e:
+            ex._finish(_Run(error="usage limit reached", acted=acted), None)
+        assert is_retriable(e.value) is not acted
+    with pytest.raises(ClaudeCodeError) as e:
+        ex._finish(_Run(end={"timed_out": True, "timeout_sec": 600}), None)
+    assert not is_retriable(e.value)

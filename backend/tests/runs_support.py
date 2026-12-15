@@ -88,6 +88,7 @@ async def start_agent(url, **extra):
 async def _program(mode, url, log):
     """Run an executor until told to stop. ``mode`` says where this process dies."""
     import app.core.usage_tracker  # noqa: F401
+    from app.core.runs import executor as executor_module
     from app.core.runs import turn as turn_module
     from app.core.runs.executor import RunExecutor
     from app.core.system_settings import sys_settings
@@ -98,7 +99,11 @@ async def _program(mode, url, log):
     async def freeze():  # like a Mac going to sleep in the middle of a tool
         os.kill(os.getpid(), signal.SIGSTOP)
 
+    async def slow():
+        await asyncio.sleep(0.15)
+
     hooks = {
+        "slow": {"before_send_note": slow, "during_send_note": slow},
         "during_send": {"during_send_note": die},
         "during_read": {"during_list_tasks": die},
         "freeze_during_send": {"during_send_note": freeze},
@@ -122,6 +127,15 @@ async def _program(mode, url, log):
             await finish(self, *a)
             await die()
         turn_module.DurableTurn._finish = _finish
+    if lose := os.environ.get("LOSE_TEXT_AFTER"):  # the crash comes before the rest is stored
+        flush = executor_module.Reply.flush
+
+        async def _flush(self):
+            if not self.parts:
+                self._buffer = lose
+                await flush(self)
+            self._buffer = ""
+        executor_module.Reply.flush = _flush
     await start_agent(url)
     executor = RunExecutor()
     await executor.start()
