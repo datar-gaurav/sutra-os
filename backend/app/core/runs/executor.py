@@ -153,7 +153,9 @@ class RunExecutor:
     async def claim_one(self) -> bool:
         if len(self._active) >= int(store.setting("runs_max_concurrent")):
             return False
-        run = await store.claim(self.owner, background=not any(r.background for r, _ in self._active.values()))
+        active = [run for run, _ in self._active.values()]
+        run = await store.claim(
+            self.owner, background=not any(r.background for r in active), holding=[r.id for r in active])
         if run is None:
             return False
         turn = DurableTurn(store.Lease(run.id, run.lease_token))

@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import json
 from collections import defaultdict
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -132,8 +133,14 @@ async def fenced(lease: Lease):
     notify(lease.run_id)
 
 
-async def claim(owner: str, interactive: bool = True, background: bool = True) -> AgentRun | None:
-    """Take the next waiting run, or one whose executor stopped renewing its lease."""
+async def claim(
+    owner: str, interactive: bool = True, background: bool = True, holding: Iterable[str] = (),
+) -> AgentRun | None:
+    """Take the next waiting run, or one whose executor stopped renewing its lease.
+
+    ``holding``: runs this executor is still working on. After the Mac wakes their
+    leases look expired until they are renewed, and must not count as crashed.
+    """
     other = aliased(AgentRun)
     kinds = [flag for flag, wanted in ((False, interactive), (True, background)) if wanted]
     if not kinds:
@@ -142,6 +149,7 @@ async def claim(owner: str, interactive: bool = True, background: bool = True) -
         run = (await db.execute(
             select(AgentRun).where(
                 AgentRun.background.in_(kinds),
+                AgentRun.id.not_in(list(holding)),
                 or_(AgentRun.status == "queued",
                     (AgentRun.status == "running") & (AgentRun.lease_expires_at < func.now())),
                 or_(AgentRun.conversation_id.is_(None), ~exists().where(

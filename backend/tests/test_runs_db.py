@@ -318,6 +318,27 @@ async def test_sleep_longer_than_the_lease_without_a_rival_just_continues(env):
     assert done(env) == ["send_note:x"]
 
 
+async def test_waking_up_an_executor_does_not_take_its_own_run_for_crashed(env):
+    """Right after a wake the claim loop may run before the lease is renewed."""
+    release = asyncio.Event()
+
+    async def hold():
+        await release.wait()
+
+    env.hooks["during_send_note"] = hold
+    env.server.script = [[call("send_note", {"text": "x"})], [say("back")]]
+    executor, run = await env.executor(), await new()
+    await asyncio.to_thread(rs.wait_line, env.log, "send_note:x")
+    for _ in range(5):
+        async with env.db() as db:
+            await db.execute(update(AgentRun).values(lease_expires_at=func.now() - timedelta(seconds=60)))
+            await db.commit()
+        assert not await executor.claim_one()
+    release.set()
+    row = await until(run, "succeeded")
+    assert (row.lease_token, row.crashes, done(env)) == (1, 0, ["send_note:x"])
+
+
 async def test_stale_lease_cannot_write_or_start_a_tool(env):
     run = await new()
     old = await store.claim("a")
