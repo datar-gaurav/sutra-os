@@ -234,6 +234,9 @@ class Settings(BaseSettings):
     summary_llm_model: str = "llama-3.1-8b-instant"
     summary_cache_ttl: int = 3600         # 1 hour
 
+    # More tools that only read (see app/core/read_only_tools.py), comma-separated.
+    read_only_tools: str = ""
+
     # ── Memory (Phase 5.1) ─────────────────────────────────────────────────
     # "deferred" queues extraction until the assistant is idle; "immediate" runs
     # it right after each reply (the old behaviour); "off" disables it.

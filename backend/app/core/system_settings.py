@@ -93,6 +93,11 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "min": 1, "max": 10,
     },
 
+    "read_only_tools": {
+        "type": "str", "group": "Tools", "label": "Extra Read-Only Tools",
+        "description": "Comma-separated tool ids that only read, such as MCP tools",
+    },
+
     # ── Conversation ────────────────────────────────────────────────────────
     "conversation_window_size": {
         "type": "int", "group": "Conversation", "label": "Chat Window Size",
