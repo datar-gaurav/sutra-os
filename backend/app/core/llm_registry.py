@@ -2,6 +2,8 @@
 
 import logging
 import re
+import time
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -22,11 +24,28 @@ NO_TOOL_SUPPORT_PROVIDERS: frozenset[str] = frozenset({"perplexity"})
 _ANTHROPIC_NO_TEMP_RE = re.compile(r"claude-(?:opus|sonnet|haiku)-4")
 
 
+# Provider types the registry can build a client for. A bare type in an agent or
+# slot means "the default endpoint of that type".
+PROVIDER_TYPES: frozenset[str] = frozenset({
+    "ollama", "openai", "anthropic", "google", "groq", "openrouter", "perplexity",
+    "clod", "nvidia_nim", "openai_compatible", "claude_code", "codex",
+})
+
+DEFAULT_COMPATIBLE_URL = "http://localhost:8080/v1"
+_HEALTH_TIMEOUT_SECONDS = 3.0
+
+
 class LLMRegistry:
-    """Registry that creates LangChain chat model instances from provider configs."""
+    """Registry of model endpoints, and factory for LangChain chat models.
+
+    Endpoints are keyed by their unique configured name, so several can share a
+    provider type (two local servers, say), each with its own URL, key, context
+    size and health. An agent or purpose slot refers to one by endpoint name, or
+    by provider type, which resolves to that type's default endpoint.
+    """
 
     def __init__(self):
-        self._providers: dict[str, dict[str, Any]] = {}
+        self._endpoints: dict[str, dict[str, Any]] = {}
 
     def register_provider(
         self,
@@ -35,25 +54,105 @@ class LLMRegistry:
         api_key: str = "",
         base_url: str = "",
         supports_tool_calling: bool = True,
+        is_default: bool = False,
+        context_window: int | None = None,
     ):
-        """Register a provider configuration."""
-        self._providers[name] = {
+        """Register an endpoint, or replace the one with the same name."""
+        # Re-registering keeps the position, so editing never changes a default.
+        self._endpoints[name] = {
+            "name": name,
             "type": provider_type,
             "api_key": api_key,
             "base_url": base_url,
             "supports_tool_calling": supports_tool_calling,
+            "is_default": is_default,
+            "context_window": context_window,
+            "health": None,
         }
 
-    def provider_supports_tools(self, provider_type: str) -> bool:
+    def unregister_provider(self, name: str) -> None:
+        self._endpoints.pop(name, None)
+
+    def resolve(self, provider: str) -> dict[str, Any] | None:
+        """Find the endpoint for an endpoint name or a provider type.
+
+        Types win over names. A type resolves to its endpoint marked default,
+        else the first registered one: never simply the last one loaded.
+        """
+        if provider in PROVIDER_TYPES:
+            same_type = [e for e in self._endpoints.values() if e["type"] == provider]
+            return next((e for e in same_type if e["is_default"]), same_type[0] if same_type else None)
+        return self._endpoints.get(provider)
+
+    def provider_type(self, provider: str) -> str:
+        """The provider type behind an endpoint name; a type maps to itself."""
+        if provider in PROVIDER_TYPES:
+            return provider
+        endpoint = self._endpoints.get(provider)
+        return endpoint["type"] if endpoint else provider
+
+    def base_url(self, provider: str) -> str:
+        """The URL requests for this provider go to, or "" for a vendor's cloud API."""
+        ptype = self.provider_type(provider)
+        endpoint = self.resolve(provider) or {}
+        if ptype == "ollama":
+            from app.core.ollama_options import ollama_base_url
+
+            # The bare type keeps using OLLAMA_BASE_URL, as it always has.
+            named = provider not in PROVIDER_TYPES
+            return (named and endpoint.get("base_url")) or ollama_base_url()
+        if ptype == "openai_compatible":
+            return endpoint.get("base_url") or DEFAULT_COMPATIBLE_URL
+        return ""
+
+    def context_window(self, provider: str) -> int | None:
+        return (self.resolve(provider) or {}).get("context_window")
+
+    @property
+    def _providers(self) -> dict[str, dict[str, Any]]:
+        """Default endpoint per provider type (view for type-keyed callers)."""
+        return {t: self.resolve(t) for t in {e["type"] for e in self._endpoints.values()}
+                if t in PROVIDER_TYPES}
+
+    async def check_health(self, name: str) -> dict[str, Any]:
+        """Probe one endpoint's model list. Cloud vendors are not contacted."""
+        endpoint = self._endpoints.get(name)
+        if not endpoint:
+            return {"status": "unregistered"}
+        base = self.base_url(name if name not in PROVIDER_TYPES else endpoint["type"]).rstrip("/")
+        if not base:
+            return {"status": "not_probed"}
+        ollama = endpoint["type"] == "ollama"
+        headers = {"Authorization": f"Bearer {endpoint['api_key']}"} if endpoint["api_key"] else {}
+        started = time.monotonic()
+        try:
+            async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_SECONDS) as client:
+                resp = await client.get(f"{base}/api/tags" if ollama else f"{base}/models", headers=headers)
+            if resp.status_code in (401, 403):
+                status = "unauthorized"
+            else:
+                status = "up" if resp.is_success else "down"
+            detail = None if resp.is_success else f"HTTP {resp.status_code}"
+        except Exception as e:
+            status, detail = "down", type(e).__name__
+        endpoint["health"] = {
+            "status": status,
+            "detail": detail,
+            "latency_ms": int((time.monotonic() - started) * 1000),
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+        }
+        return endpoint["health"]
+
+    def provider_supports_tools(self, provider: str) -> bool:
         """Return True if the provider supports tool/function calling.
 
-        Checks the in-memory registry first (populated from DB), then falls back
-        to the static NO_TOOL_SUPPORT_PROVIDERS set for providers not yet registered.
+        Checks the registered endpoint first, then falls back to the static
+        NO_TOOL_SUPPORT_PROVIDERS set for providers not yet registered.
         """
-        if provider_type in self._providers:
-            return self._providers[provider_type].get("supports_tool_calling", True)
-        # Fallback for built-in providers that haven't been registered via DB
-        return provider_type not in NO_TOOL_SUPPORT_PROVIDERS
+        endpoint = self.resolve(provider)
+        if endpoint:
+            return endpoint.get("supports_tool_calling", True)
+        return self.provider_type(provider) not in NO_TOOL_SUPPORT_PROVIDERS
 
     def get_chat_model(
         self,
@@ -64,15 +163,17 @@ class LLMRegistry:
         streaming: bool = True,
     ):
         """Create a LangChain chat model instance for the given provider/model."""
+        # Tags keep the endpoint name, so usage and limits are tracked per endpoint.
         tags = [f"provider:{provider}", f"model:{model}"]
+        ptype = self.provider_type(provider)
 
-        if provider == "ollama":
-            from app.core.ollama_options import model_options, ollama_base_url
+        if ptype == "ollama":
+            from app.core.ollama_options import model_options
 
             opts = model_options(model)
             ollama_kwargs: dict[str, Any] = dict(
                 model=model,
-                base_url=ollama_base_url(),
+                base_url=self.base_url(provider),
                 temperature=temperature,
                 num_predict=max_tokens,
                 keep_alive=opts["keep_alive"],
@@ -81,7 +182,7 @@ class LLMRegistry:
             if opts["num_ctx"]:
                 ollama_kwargs["num_ctx"] = opts["num_ctx"]
             return ChatOllama(**ollama_kwargs)
-        elif provider == "openai":
+        elif ptype == "openai":
             api_key = self._get_api_key(provider, settings.openai_api_key)
             return ChatOpenAI(
                 model=model,
@@ -91,7 +192,7 @@ class LLMRegistry:
                 streaming=streaming,
                 tags=tags,
             )
-        elif provider == "anthropic":
+        elif ptype == "anthropic":
             api_key = self._get_api_key(provider, settings.anthropic_api_key)
             anthropic_kwargs: dict[str, Any] = dict(
                 model=model,
@@ -103,7 +204,7 @@ class LLMRegistry:
             if not _ANTHROPIC_NO_TEMP_RE.search(model):
                 anthropic_kwargs["temperature"] = temperature
             return ChatAnthropic(**anthropic_kwargs)
-        elif provider == "google":
+        elif ptype == "google":
             api_key = self._get_api_key(provider, settings.google_api_key)
             return ChatGoogleGenerativeAI(
                 model=model,
@@ -112,7 +213,7 @@ class LLMRegistry:
                 max_output_tokens=max_tokens,
                 tags=tags,
             )
-        elif provider == "groq":
+        elif ptype == "groq":
             api_key = self._get_api_key(provider, settings.groq_api_key)
             return ChatGroq(
                 model=model,
@@ -121,7 +222,7 @@ class LLMRegistry:
                 max_tokens=max_tokens,
                 tags=tags,
             )
-        elif provider == "openrouter":
+        elif ptype == "openrouter":
             api_key = self._get_api_key(provider, settings.openrouter_api_key)
             return ChatOpenAI(
                 model=model,
@@ -136,7 +237,7 @@ class LLMRegistry:
                 },
                 tags=tags,
             )
-        elif provider == "perplexity":
+        elif ptype == "perplexity":
             api_key = self._get_api_key(provider, settings.perplexity_api_key)
             return ChatOpenAI(
                 model=model,
@@ -147,7 +248,7 @@ class LLMRegistry:
                 streaming=streaming,
                 tags=tags,
             )
-        elif provider == "clod":
+        elif ptype == "clod":
             api_key = self._get_api_key(provider, settings.clod_api_key)
             return ChatOpenAI(
                 model=model,
@@ -158,7 +259,7 @@ class LLMRegistry:
                 streaming=streaming,
                 tags=tags,
             )
-        elif provider == "nvidia_nim":
+        elif ptype == "nvidia_nim":
             api_key = self._get_api_key(provider, settings.nvidia_nim_api_key)
             return ChatOpenAI(
                 model=model,
@@ -169,11 +270,9 @@ class LLMRegistry:
                 streaming=streaming,
                 tags=tags,
             )
-        elif provider == "openai_compatible":
-            # Generic OpenAI-compatible provider — reads base_url from registry
+        elif ptype == "openai_compatible":
             api_key = self._get_api_key(provider)
-            config = self._providers.get(provider, {})
-            base_url = config.get("base_url", "") or "http://localhost:8080/v1"
+            base_url = self.base_url(provider)
             return ChatOpenAI(
                 model=model,
                 api_key=api_key,
@@ -187,14 +286,17 @@ class LLMRegistry:
             raise ValueError(f"Unknown LLM provider: {provider}")
 
     def _get_api_key(self, provider: str, fallback: str = "") -> str:
-        """Get API key from registered providers, os.environ, or settings fallback."""
+        """Get API key from the endpoint, os.environ, or settings fallback."""
         import os as _os
-        config = self._providers.get(provider, {})
-        # 1. Registry (populated from LLMProvider DB table at startup)
-        # 2. Live os.environ (catches runtime env changes for non-vault keys)
-        # 3. settings fallback (from .env at startup)
-        env_key = f"{provider.upper()}_API_KEY"
-        key = config.get("api_key", "") or _os.environ.get(env_key, "") or fallback
+        ptype = self.provider_type(provider)
+        endpoint = self.resolve(provider) or {}
+        key = endpoint.get("api_key", "")
+        if not key and ptype == "openai_compatible" and provider not in PROVIDER_TYPES:
+            # A named endpoint never borrows another server's key. Many local
+            # servers need none, but the client insists on a value.
+            return "not-needed"
+        # Live os.environ catches runtime env changes for non-vault keys.
+        key = key or _os.environ.get(f"{ptype.upper()}_API_KEY", "") or fallback
         if not key:
             raise ValueError(
                 f"No API key configured for provider '{provider}'. "

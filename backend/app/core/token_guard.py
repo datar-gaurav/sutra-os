@@ -78,6 +78,12 @@ def estimate_messages_tokens(messages: list[BaseMessage]) -> int:
 
 def get_context_limit(provider: str, model: str) -> int:
     """Return usable input token limit for a model (with safety margin applied)."""
+    from app.core.llm_registry import llm_registry
+
+    configured = llm_registry.context_window(provider)
+    if configured:
+        return int(configured * CONTEXT_SAFETY_MARGIN)
+    provider = llm_registry.provider_type(provider)
     if provider == "ollama":
         from app.core.ollama_options import effective_context_window
 

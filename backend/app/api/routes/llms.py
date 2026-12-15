@@ -1,36 +1,78 @@
 """LLM provider management routes."""
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import LLMProviderCreate, LLMProviderResponse, LLMProviderUpdate, OllamaModel, GroqModel
-from app.core.llm_registry import llm_registry
+from app.core.llm_registry import PROVIDER_TYPES, llm_registry
 from app.core.vault import decrypt_secret, encrypt_secret
 from app.db.session import get_db
+from app.models.agent import Agent
 from app.models.llm_provider import LLMProvider
 
 router = APIRouter(prefix="/llms", tags=["llms"])
 
 
+def _to_response(provider: LLMProvider) -> LLMProviderResponse:
+    data = LLMProviderResponse.model_validate(provider)
+    data.has_api_key = bool(provider.api_key_encrypted)
+    data.health = (llm_registry._endpoints.get(provider.name) or {}).get("health")
+    return data
+
+
+def _register(provider: LLMProvider) -> None:
+    """Bring the registry in line with a saved endpoint."""
+    if not provider.is_enabled:
+        llm_registry.unregister_provider(provider.name)
+        return
+    llm_registry.register_provider(
+        name=provider.name,
+        provider_type=provider.provider_type,
+        api_key=decrypt_secret(provider.api_key_encrypted) if provider.api_key_encrypted else "",
+        base_url=provider.base_url or "",
+        supports_tool_calling=provider.supports_tool_calling,
+        is_default=provider.is_default,
+        context_window=provider.context_window,
+    )
+
+
+def _check_name(name: str, provider_type: str) -> None:
+    """A provider type used as a name would be ambiguous in agents and slots."""
+    if name in PROVIDER_TYPES and name != provider_type:
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{name}' is a provider type; choose another name for this endpoint",
+        )
+
+
+async def _clear_other_defaults(db: AsyncSession, provider: LLMProvider) -> None:
+    """Keep at most one default endpoint per provider type."""
+    result = await db.execute(
+        select(LLMProvider).where(
+            LLMProvider.provider_type == provider.provider_type,
+            LLMProvider.id != provider.id,
+            LLMProvider.is_default == True,  # noqa: E712
+        )
+    )
+    for other in result.scalars().all():
+        other.is_default = False
+        if other.name in llm_registry._endpoints:
+            llm_registry._endpoints[other.name]["is_default"] = False
+
+
 @router.get("/", response_model=list[LLMProviderResponse])
 async def list_providers(db: AsyncSession = Depends(get_db)):
-    """List all configured LLM providers."""
+    """List all configured LLM endpoints."""
     result = await db.execute(select(LLMProvider).order_by(LLMProvider.name))
-    providers = result.scalars().all()
-
-    response = []
-    for p in providers:
-        data = LLMProviderResponse.model_validate(p)
-        data.has_api_key = bool(p.api_key_encrypted)
-        response.append(data)
-    return response
+    return [_to_response(p) for p in result.scalars().all()]
 
 
 @router.post("/", response_model=LLMProviderResponse, status_code=201)
 async def create_provider(payload: LLMProviderCreate, db: AsyncSession = Depends(get_db)):
-    """Create a new LLM provider."""
+    """Create a new LLM endpoint. Several may share a provider type."""
+    _check_name(payload.name, payload.provider_type)
     provider = LLMProvider(
         name=payload.name,
         provider_type=payload.provider_type,
@@ -38,6 +80,7 @@ async def create_provider(payload: LLMProviderCreate, db: AsyncSession = Depends
         api_key_encrypted=encrypt_secret(payload.api_key) if payload.api_key else "",
         is_default=payload.is_default,
         supports_tool_calling=payload.supports_tool_calling,
+        context_window=payload.context_window,
     )
     db.add(provider)
     try:
@@ -47,30 +90,48 @@ async def create_provider(payload: LLMProviderCreate, db: AsyncSession = Depends
         await db.rollback()
         raise HTTPException(status_code=400, detail="Provider with this name already exists")
 
-    # Register in the LLM registry (pass plaintext key — it was already stored encrypted)
-    llm_registry.register_provider(
-        name=provider.provider_type,
-        provider_type=provider.provider_type,
-        api_key=payload.api_key or "",
-        base_url=provider.base_url or "",
-        supports_tool_calling=provider.supports_tool_calling,
-    )
+    if provider.is_default:
+        await _clear_other_defaults(db, provider)
+    _register(provider)
+    return _to_response(provider)
 
-    data = LLMProviderResponse.model_validate(provider)
-    data.has_api_key = bool(provider.api_key_encrypted)
-    return data
+
+@router.get("/{provider_id}/health")
+async def provider_health(provider_id: str, db: AsyncSession = Depends(get_db)):
+    """Probe one endpoint with its own key."""
+    provider = await db.get(LLMProvider, provider_id)
+    if not provider:
+        raise HTTPException(status_code=404, detail="Provider not found")
+    return await llm_registry.check_health(provider.name)
 
 
 @router.put("/{provider_id}", response_model=LLMProviderResponse)
 async def update_provider(
     provider_id: str, payload: LLMProviderUpdate, db: AsyncSession = Depends(get_db)
 ):
-    """Update an LLM provider."""
+    """Update an LLM endpoint. Every change applies immediately."""
     provider = await db.get(LLMProvider, provider_id)
     if not provider:
         raise HTTPException(status_code=404, detail="Provider not found")
 
-    if payload.name is not None:
+    old_name = provider.name
+    if payload.name is not None and payload.name != old_name:
+        _check_name(payload.name, provider.provider_type)
+        in_use = await db.execute(
+            select(Agent.name).where(
+                or_(
+                    Agent.llm_provider == old_name,
+                    Agent.secondary_provider == old_name,
+                    Agent.fallback_provider == old_name,
+                )
+            )
+        )
+        users = in_use.scalars().all()
+        if users and old_name not in PROVIDER_TYPES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Endpoint '{old_name}' is used by: {', '.join(users)}. Repoint them before renaming.",
+            )
         provider.name = payload.name
     if payload.base_url is not None:
         provider.base_url = payload.base_url
@@ -82,36 +143,32 @@ async def update_provider(
         provider.is_default = payload.is_default
     if payload.supports_tool_calling is not None:
         provider.supports_tool_calling = payload.supports_tool_calling
+    if payload.context_window is not None:
+        provider.context_window = payload.context_window
 
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="Provider with this name already exists")
     await db.refresh(provider)
 
-    # Re-register in the LLM registry so the updated key/url takes effect immediately
-    if payload.api_key is not None:
-        from app.core.vault import decrypt_secret as _dec
-        plain_key = payload.api_key or (
-            _dec(provider.api_key_encrypted) if provider.api_key_encrypted else ""
-        )
-        llm_registry.register_provider(
-            name=provider.provider_type,
-            provider_type=provider.provider_type,
-            api_key=plain_key,
-            base_url=provider.base_url or "",
-            supports_tool_calling=provider.supports_tool_calling,
-        )
-
-    data = LLMProviderResponse.model_validate(provider)
-    data.has_api_key = bool(provider.api_key_encrypted)
-    return data
+    if payload.is_default:
+        await _clear_other_defaults(db, provider)
+    if provider.name != old_name:
+        llm_registry.unregister_provider(old_name)
+    _register(provider)
+    return _to_response(provider)
 
 
 @router.delete("/{provider_id}", status_code=204)
 async def delete_provider(provider_id: str, db: AsyncSession = Depends(get_db)):
-    """Delete an LLM provider."""
+    """Delete an LLM endpoint."""
     provider = await db.get(LLMProvider, provider_id)
     if not provider:
         raise HTTPException(status_code=404, detail="Provider not found")
     await db.delete(provider)
+    llm_registry.unregister_provider(provider.name)
 
 
 # ─── Ollama Discovery ─────────────────────────────────────────────────────────

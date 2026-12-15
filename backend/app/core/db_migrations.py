@@ -14,6 +14,11 @@ logger = logging.getLogger(__name__)
 # Each entry: (description, SQL)
 # Uses PostgreSQL "ADD COLUMN IF NOT EXISTS" (supported in PG 9.6+).
 MIGRATIONS: list[tuple[str, str]] = [
+    # ── S1: several endpoints per provider type ─────────────────────────────
+    (
+        "llm_providers.context_window",
+        "ALTER TABLE llm_providers ADD COLUMN IF NOT EXISTS context_window INTEGER",
+    ),
     # ── CodeExecutor: fleet jobs can run on Shakha for Forge ────────────────
     (
         "fleet_jobs.runner",

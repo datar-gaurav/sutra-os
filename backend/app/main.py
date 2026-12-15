@@ -183,7 +183,11 @@ async def lifespan(app: FastAPI):
         from app.models.llm_provider import LLMProvider
         from sqlalchemy import select as sa_select
         async with async_session_factory() as db:
-            result = await db.execute(sa_select(LLMProvider).where(LLMProvider.is_enabled == True))  # noqa: E712
+            result = await db.execute(
+                sa_select(LLMProvider)
+                .where(LLMProvider.is_enabled == True)  # noqa: E712
+                .order_by(LLMProvider.created_at, LLMProvider.id)
+            )
             for p in result.scalars().all():
                 api_key = ""
                 if p.api_key_encrypted:
@@ -192,11 +196,13 @@ async def lifespan(app: FastAPI):
                     except Exception:
                         pass
                 llm_registry.register_provider(
-                    name=p.provider_type,
+                    name=p.name,
                     provider_type=p.provider_type,
                     api_key=api_key,
                     base_url=p.base_url or "",
                     supports_tool_calling=p.supports_tool_calling,
+                    is_default=p.is_default,
+                    context_window=p.context_window,
                 )
         logger.info("✅ LLM providers loaded into registry.")
     except Exception as e:

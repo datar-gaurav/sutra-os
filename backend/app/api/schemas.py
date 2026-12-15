@@ -393,6 +393,7 @@ class LLMProviderCreate(BaseModel):
     api_key: str | None = None  # Plain key — encrypted before storage
     is_default: bool = False
     supports_tool_calling: bool = True
+    context_window: int | None = Field(None, ge=512)
 
 
 class LLMProviderUpdate(BaseModel):
@@ -402,6 +403,7 @@ class LLMProviderUpdate(BaseModel):
     is_enabled: bool | None = None
     is_default: bool | None = None
     supports_tool_calling: bool | None = None
+    context_window: int | None = Field(None, ge=512)
 
 
 class LLMProviderResponse(BaseModel):
@@ -412,7 +414,9 @@ class LLMProviderResponse(BaseModel):
     is_enabled: bool
     is_default: bool
     supports_tool_calling: bool
+    context_window: int | None = None
     has_api_key: bool = False
+    health: dict | None = None  # last probe, if any
     created_at: datetime
     updated_at: datetime
 
