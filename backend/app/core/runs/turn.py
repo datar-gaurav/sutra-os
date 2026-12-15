@@ -94,6 +94,8 @@ class DurableTurn(TurnRun):
         return self.config()
 
     def start_over(self, **extra: Any) -> dict[str, Any]:
+        if self.problem:
+            raise self.problem
         self._thread = f"{self.lease.run_id}/{uuid.uuid4().hex[:8]}"
         self._started = True
         return self.config(**extra)
@@ -104,6 +106,8 @@ class DurableTurn(TurnRun):
     async def next_input(self, executor: Any, messages: list[BaseMessage]) -> dict | None:
         if getattr(executor, "acts_outside_graph", False):
             raise self._stop(NotDurable("This agent's model runs as a command-line agent, which can't run durably."))
+        if self.problem:
+            raise self.problem
         if not self._started or not hasattr(executor, "aget_state"):
             self._started = True
             return {"messages": messages}
@@ -156,11 +160,13 @@ class DurableTurn(TurnRun):
 
     async def _begin(self, key: str, call: dict, read_only: bool) -> ToolMessage | None:
         """Record the intention to call a tool. Returns a message if it must not run."""
+        if self.problem:  # whoever caught it and tried again: nothing runs after that
+            raise self.problem
         if self.stopping:
             raise self._stop(RunStopped(self.stopping))
         if self.before_event:
             await self.before_event()
-        unknown = False
+        unknown = None  # the tool whose outcome isn't known
         async with store.fenced(self.lease) as (db, run):
             if run.stop_requested:
                 raise self._stop(RunStopped(run.stop_requested))
@@ -169,7 +175,10 @@ class DurableTurn(TurnRun):
             effect = (await db.execute(
                 select(RunEffect).where(RunEffect.run_id == run.id, RunEffect.call_key == key)
             )).scalar_one_or_none()
-            if effect is None:
+            if effect is None and not read_only and (open_ := await self._left_open(db, run)):
+                # Asked for anew instead of continued. It may be the same action in other words.
+                unknown = open_.tool
+            elif effect is None:
                 effect = RunEffect(run_id=run.id, call_key=key, tool=call["name"], read_only=read_only,
                                    arguments=call["args"], lease_token=self.lease.token)
                 db.add(effect)
@@ -182,13 +191,33 @@ class DurableTurn(TurnRun):
             elif read_only and effect.read_only:
                 effect.status, effect.lease_token = "intended", self.lease.token
             else:
-                unknown, effect.status = True, "unknown"
-            store.add_event(db, run, "effect_unknown" if unknown else "tool_start",
-                            {"effect_id": effect.id, "tool": effect.tool, "read_only": read_only},
-                            None if unknown else json.dumps(call["args"], default=str)[:_MAX_EVENT_CHARS])
+                unknown = effect.tool
+                self._mark_unknown(db, run, effect)
+            if not unknown:
+                store.add_event(db, run, "tool_start",
+                                {"effect_id": effect.id, "tool": effect.tool, "read_only": read_only},
+                                json.dumps(call["args"], default=str)[:_MAX_EVENT_CHARS])
         if unknown:
-            raise self._stop(OutcomeUnknown(f"'{call['name']}' was interrupted and may already have taken effect"))
+            raise self._stop(OutcomeUnknown(f"'{unknown}' was interrupted and may already have taken effect"))
         return None
+
+    async def _left_open(self, db: Any, run: Any) -> RunEffect | None:
+        """An action that an earlier executor started and nobody knows the end of."""
+        effects = (await db.execute(select(RunEffect).where(
+            RunEffect.run_id == run.id, RunEffect.read_only.is_(False),
+            (RunEffect.status == "unknown")
+            | (RunEffect.status == "intended") & (RunEffect.lease_token < self.lease.token),
+        ))).scalars().all()
+        for effect in effects:
+            self._mark_unknown(db, run, effect)
+        return effects[0] if effects else None
+
+    @staticmethod
+    def _mark_unknown(db: Any, run: Any, effect: RunEffect) -> None:
+        if effect.status != "unknown":
+            effect.status = "unknown"
+            store.add_event(db, run, "effect_unknown",
+                            {"effect_id": effect.id, "tool": effect.tool, "read_only": False})
 
     async def _finish(self, key: str, status: str, result: dict | None) -> None:
         async def _record():

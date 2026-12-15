@@ -37,6 +37,12 @@ class TurnRun:
         self._config = {"configurable": {"thread_id": uuid.uuid4().hex}}
         return self.config(**extra)
 
+    async def may_start_over(self, executor: Any) -> bool:
+        """False while a tool was interrupted: starting over could run it a second time."""
+        if not hasattr(executor, "aget_state"):
+            return True
+        return "tools" not in (await executor.aget_state(self._config)).next
+
     async def starting_messages(self, messages: list[BaseMessage]) -> list[BaseMessage]:
         """The turn's messages up to the user's question; a continued run returns its saved ones."""
         return messages
