@@ -1,0 +1,184 @@
+"""Competing executors, cancel against everything else, and permissions withdrawn while a run is paused.
+
+    SUTRA_TEST_DATABASE_URL=postgresql+asyncpg://localhost/sutra_s1_test pytest tests/test_runs_races_db.py
+"""
+
+import asyncio
+import random
+import signal
+from collections import Counter
+
+import pytest
+from sqlalchemy import func, update
+
+from app.core.runs import store
+from app.core.system_settings import sys_settings
+from app.models.agent_run import FINISHED, AgentRun
+from app.models.user import User
+from tests import runs_support as rs
+from tests.test_model_guards import text as say
+from tests.test_runs_db import (  # noqa: F401  (env is a fixture)
+    call,
+    done,
+    effects,
+    env,
+    events,
+    new,
+    until,
+    wait_for,
+)
+
+pytestmark = pytest.mark.skipif(not rs.URL, reason="SUTRA_TEST_DATABASE_URL not set")
+NOTE = [call("send_note", {"text": "x"})]
+
+
+async def test_an_expired_lease_is_taken_by_one_executor(env):  # noqa: F811
+    """Ten executors go for the same abandoned run at the same time, again and again."""
+    run = await new()
+    for round_ in range(15):
+        async with env.db() as db:
+            await db.execute(update(AgentRun).values(status="running", crashes=0, lease_expires_at=func.now()))
+            await db.commit()
+        won = [r for r in await asyncio.gather(*(store.claim(f"e{i}") for i in range(10))) if r]
+        assert len(won) == 1
+        stale = store.Lease(run.id, won[0].lease_token - 1)
+        assert await store.renew(stale) is None
+        with pytest.raises(store.LeaseLost):
+            async with store.fenced(stale):
+                pass
+    assert (await store.get(run.id, run.user_id)).lease_token == 15
+
+
+async def test_cancel_against_claim_pause_resume_and_end(env):  # noqa: F811
+    """Whatever the order: no action twice, no action after the cancel was confirmed, events without gaps."""
+    rng = random.Random(5)
+    for _ in range(3):
+        await env.executor()
+    runs = []
+
+    async def one(i):
+        run = await new(f"m{i}")
+        runs.append(run)
+
+        async def at(operation, *args):
+            await asyncio.sleep(rng.uniform(0, 0.4))
+            try:
+                return await operation(run.id, run.user_id, *args)
+            except store.RunConflict:
+                return None
+
+        await asyncio.gather(at(store.request_stop, "pause"), at(store.resume), at(store.request_stop, "cancel"),
+                             at(store.request_stop, "pause"), at(store.resume))
+        row = await store.get(run.id, run.user_id)
+        if row.status == "paused":
+            await store.request_stop(run.id, run.user_id, "cancel")
+        row = await until(run, *FINISHED)
+        ended = len(done(env))
+        seqs = [e.seq for e in await events(run)]
+        assert seqs == list(range(1, len(seqs) + 1))
+        assert [e.type for e in await events(run)][-1] == row.status
+        return row.status, ended
+
+    env.server.script = [NOTE if i % 2 else [say("ok")] for i in range(60)]
+    results = Counter(s for s, _ in await asyncio.gather(*(one(i) for i in range(30))))
+    assert results["cancelled"] >= 10, results
+    total = len(done(env))
+    await asyncio.sleep(0.5)
+    assert len(done(env)) == total  # nothing acts after the end
+    acted = [e for run in runs for e in await effects(env, run) if e.status in ("returned", "unknown")]
+    assert len(done(env)) <= len(acted)  # every action is on record, and none was done twice
+
+
+async def test_a_cancel_holds_when_its_executor_dies(env):  # noqa: F811
+    env.server.script = [NOTE, [say("half"), "hang"], NOTE]
+    run = await new()
+    child = env.child("none")
+    await wait_for(lambda: len(env.server.requests) < 2)
+    child.send_signal(signal.SIGSTOP)
+    await store.request_stop(run.id, run.user_id, "cancel")
+    child.kill()
+    await env.executor()
+    await until(run, "cancelled")
+    assert done(env) == ["send_note:x"] and len(env.server.requests) == 2
+
+
+async def paused_before_action(env):  # noqa: F811
+    """Paused after a read; on resume the model asks for an action."""
+    before = len(env.server.requests)
+    env.server.script = [[call("list_tasks")], [say("x"), "hang"], NOTE, [say("end")]]
+    run = await new()
+    await env.executor()
+    await wait_for(lambda: len(env.server.requests) < before + 2)
+    await store.request_stop(run.id, run.user_id, "pause")
+    await until(run, "paused")
+    return run
+
+
+async def test_a_tool_taken_from_the_agent_while_paused(env):  # noqa: F811
+    run = await paused_before_action(env)
+    await rs.start_agent(env.server.url, enabled_tools=["list_tasks"])
+    await store.resume(run.id, run.user_id)
+    await until(run, "succeeded")
+    assert done(env) == ["list_tasks:"]
+    assert [t["function"]["name"] for t in env.server.requests[2]["tools"]] == ["list_tasks"]
+
+
+async def test_a_permission_withdrawn_while_paused_also_stops_an_action_already_asked_for(env):  # noqa: F811
+    """The model had asked for the action before the pause; its permission is gone when the run goes on."""
+    held = asyncio.Event()
+    env.server.script = [[call("list_tasks"), {"tool_calls": [{**call("send_note", {"text": "x"}, "c2")["tool_calls"][0], "index": 1}]}],
+                         [say("end")]]
+    from app.core.runs import turn as turn_module
+
+    begin = turn_module.DurableTurn._begin
+
+    async def _begin(self, key, asked, read_only):
+        if asked["name"] == "send_note" and not held.is_set():
+            held.set()
+            await asyncio.sleep(30)  # paused before the action is recorded as started
+        return await begin(self, key, asked, read_only)
+
+    env.mp.setattr(turn_module.DurableTurn, "_begin", _begin)
+    run = await new()
+    await env.executor()
+    async with asyncio.timeout(10):
+        await held.wait()
+    await store.request_stop(run.id, run.user_id, "pause")
+    await until(run, "paused")
+    await rs.start_agent(env.server.url, enabled_tools=["list_tasks"])
+    await store.resume(run.id, run.user_id)
+    row = await until(run, *FINISHED)
+    assert not any(x.startswith("send_note") for x in done(env)), row.status
+
+
+@pytest.mark.parametrize("change, code", [("user", "user_inactive"), ("agent", "agent_not_running"), ("memory", "permission_withdrawn")])
+async def test_access_withdrawn_while_paused_ends_the_run(env, change, code):  # noqa: F811
+    from app.core.agent_manager import agent_manager
+
+    run = await paused_before_action(env)
+    if change == "user":
+        async with env.db() as db:
+            await db.execute(update(User).where(User.id == run.user_id).values(is_active=False))
+            await db.commit()
+    elif change == "agent":
+        await agent_manager.stop_agent(rs.AGENT)
+    else:
+        await rs.start_agent(env.server.url, capabilities={"memory_read": False})
+    requests = len(env.server.requests)
+    await store.resume(run.id, run.user_id)
+    assert (await until(run, "failed")).error_code == code
+    assert done(env) == ["list_tasks:"] and len(env.server.requests) == requests
+
+
+async def test_a_spoken_list_tightened_while_paused(env):  # noqa: F811
+    env.mp.setitem(sys_settings._overrides, "read_only_tools", "send_note")
+    env.server.script = [[say("x"), "hang"], NOTE, [say("end")]]
+    run = await new(input_mode="voice", tool_allowlist=["send_note"])
+    await env.executor()
+    await wait_for(lambda: not env.server.requests)
+    await store.request_stop(run.id, run.user_id, "pause")
+    await until(run, "paused")
+    env.mp.setitem(sys_settings._overrides, "read_only_tools", "")
+    await store.resume(run.id, run.user_id)
+    await until(run, *FINISHED)
+    assert done(env) == []

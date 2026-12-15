@@ -9,7 +9,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import ChatRequest
@@ -19,6 +19,7 @@ from app.core.cli_agent_executor import CLI_PROVIDERS
 from app.core.execution_profile import agent_is_private, held_capabilities, profile_scope
 from app.core.rate_limiter import limiter
 from app.core.runs import store
+from app.core.runs.conversation import confirm
 from app.core.runs.executor import run_executor
 from app.core.security import get_current_user
 from app.db.session import get_db
@@ -37,6 +38,14 @@ class RunRequest(ChatRequest):
 
     background: bool = False  # waits for interactive turns
     deadline_seconds: int | None = Field(default=None, ge=1, le=86400)
+    # The person may go on speaking. The run has no tools and saves nothing unless it is confirmed.
+    tentative: bool = False
+
+    @model_validator(mode="after")
+    def _tentative_has_no_tools(self):
+        if self.tentative and (self.tool_allowlist or self.background):
+            raise ValueError("a tentative run can't have tools or run in the background")
+        return self
 
 
 class Resolution(BaseModel):
@@ -54,7 +63,7 @@ def _run(run: AgentRun, effects: list[RunEffect] | None = None) -> dict:
     out = {
         "id": run.id, "status": run.status, "agent_id": run.agent_id, "conversation_id": run.conversation_id,
         "background": run.background, "private": run.private, "attempt": run.attempt,
-        "stop_requested": run.stop_requested, "last_seq": run.last_seq, "result": run.result,
+        "stop_requested": run.stop_requested, "tentative": run.tentative, "last_seq": run.last_seq, "result": run.result,
         "error": run.error, "error_code": run.error_code, "content_expired": run.content_purged_at is not None,
         "created_at": run.created_at, "started_at": run.started_at, "finished_at": run.finished_at,
         "deadline_at": run.deadline_at,
@@ -90,7 +99,8 @@ async def capabilities():
     return {
         "enabled": settings.runs_api_enabled and run_executor.running,
         "version": 1,
-        "operations": ["cancel", "pause", "resume", "resolve_effect"],
+        "operations": ["cancel", "pause", "resume", "resolve_effect", "confirm"],
+        "tentative": True,
     }
 
 
@@ -206,6 +216,12 @@ async def _change(operation) -> dict:
 async def cancel_run(run_id: str, user=Depends(get_current_user)):
     """End the run. No further tool starts; one already acting gets a moment to finish."""
     return await _change(store.request_stop(run_id, user.id, "cancel"))
+
+
+@router.post("/{run_id}/confirm", dependencies=[Depends(_enabled)])
+async def confirm_run(run_id: str, user=Depends(get_current_user)):
+    """Keep a tentative run. To withdraw one, cancel it: nothing of it remains in the conversation."""
+    return await _change(confirm(run_id, user.id))
 
 
 @router.post("/{run_id}/pause", dependencies=[Depends(_enabled)])

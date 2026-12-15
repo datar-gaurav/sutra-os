@@ -11,9 +11,10 @@ A chat turn that survives a dropped connection, a crash or a restart. Off unless
 | `GET /api/runs/{id}` | State, result, and each tool call with its status |
 | `GET /api/runs/{id}/events?after=N` | Server-sent events after number N, until the run ends. `Last-Event-ID` works too; `stream=false` returns a list |
 | `POST /api/runs/{id}/cancel`, `/pause`, `/resume` | See below |
+| `POST /api/runs/{id}/confirm` | Keeps a tentative run, see below |
 | `POST /api/runs/{id}/effects/{effect}/resolve` | `{"outcome": "applied" or "not_applied", "note", "resume"}` |
 
-The request body is the chat body plus `background` and `deadline_seconds`. Keys and runs belong to the signed-in user; anyone else gets 404. A key is remembered as long as the run's metadata (30 days).
+The request body is the chat body plus `background`, `deadline_seconds` and `tentative`. Keys and runs belong to the signed-in user; anyone else gets 404. A key is remembered as long as the run's metadata (30 days).
 
 ## Rules for clients
 
@@ -21,6 +22,14 @@ The request body is the chat body plus `background` and `deadline_seconds`. Keys
 - Show the text of `token` events in order. On `resumed` or `text_reset`, drop text with a number above `keep_text_through_seq`: that model call was abandoned and is repeated. The number can be 0: then all text so far is replaced by the next `token`. This happens after a crash, when the last words of a saved step had not been stored.
 - The last event is `succeeded`, `failed`, `cancelled` or `outcome_unknown`. The content of `succeeded` is the whole reply. After an `outcome_unknown` that a person has answered, `queued` follows and the run goes on.
 - If a task needs durability and `enabled` is false, report that. Don't send it to chat instead.
+
+## Tentative runs
+
+For speech: the answer is worked out while the person may still go on speaking. Start the run with `"tentative": true`.
+
+- It never has tools, not even after it is confirmed. Naming tools together with `tentative` is refused (422). If the request may need a tool, wait until the person has finished and start an ordinary run.
+- Until it is confirmed, nothing of it is in the conversation, and no fact, memory or project switch follows from it. A request that switches project waits for the confirmation before the model is asked.
+- `confirm` keeps it, also after it has ended. `cancel` withdraws it, also after it has ended, and empties its text. Whichever comes first counts; `confirm` after `cancel` is refused (409).
 
 ## Stopping
 

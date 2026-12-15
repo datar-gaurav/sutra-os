@@ -55,6 +55,10 @@ class AgentRun(Base, TimestampMixin):
     request: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # private
     background: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
+    # The person may still be speaking. Nothing is saved until the run is confirmed;
+    # request["tentative"] stays true after that, and means that it has no tools.
+    tentative: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
     # Permissions when the run was made; recovery applies the stricter of then and now.
     private: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     capabilities: Mapped[list | None] = mapped_column(JSON, nullable=True)

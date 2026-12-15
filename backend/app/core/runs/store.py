@@ -228,6 +228,7 @@ async def create(
             insert(AgentRun).values(
                 id=generate_uuid(), user_id=user_id, idempotency_key=key, request_hash=request_hash(request),
                 agent_id=request["agent_id"], request=request, background=bool(request.get("background")),
+                tentative=bool(request.get("tentative")),
                 private=private, capabilities=capabilities,
                 deadline_at=func.now() + timedelta(seconds=seconds),
             ).on_conflict_do_nothing(constraint="uq_agent_runs_user_key").returning(AgentRun.id)
@@ -283,9 +284,14 @@ async def request_stop(run_id: str, user_id: str, kind: str) -> AgentRun:
         run = await _locked(db, run_id, user_id)
         if run.status == target:
             return run
-        if run.status in FINISHED:
+        if run.tentative and kind == "cancel" and run.status != "running":
+            from app.core.runs.conversation import forget
+
+            await end(db, run, target)
+            await forget(db, run)
+        elif run.status in FINISHED:
             raise RunConflict(f"The run has already ended ({run.status}).")
-        if run.status == "running":
+        elif run.status == "running":
             if run.stop_requested != "cancel":  # a cancel is never weakened to a pause
                 run.stop_requested = kind
                 add_event(db, run, f"{kind}_requested")

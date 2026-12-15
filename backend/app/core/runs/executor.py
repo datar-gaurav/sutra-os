@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import time
@@ -24,12 +23,10 @@ from app.core.execution_profile import (
 )
 from app.core.orchestrator import orchestrator
 from app.core.priority import background_scope
-from app.core.runs import store
+from app.core.runs import conversation, store
 from app.core.runs.turn import DurableTurn, NotDurable, OutcomeUnknown, RunStopped
 from app.core.thinking import VOICE, request_kind
-from app.models.agent import Agent
 from app.models.agent_run import AgentRun, RunEvent
-from app.models.conversation import Message
 from app.models.user import User
 
 logger = logging.getLogger(__name__)
@@ -291,7 +288,8 @@ class RunExecutor:
         voice = request_kind(VOICE) if request.get("input_mode") == "voice" else nullcontext()
         with (background_scope() if run.background else nullcontext()), voice, profile_scope(private), \
                 (capability_limit(limit) if limit is not None else nullcontext()), \
-                tool_limit(turn_allowlist(request.get("input_mode"), request.get("tool_allowlist"))):
+                tool_limit([] if request.get("tentative") else
+                           turn_allowlist(request.get("input_mode"), request.get("tool_allowlist"))):
             message = await self._begin(run, turn)
             from app.core.browser_session_manager import current_conversation_id
 
@@ -301,7 +299,8 @@ class RunExecutor:
                 if not turn.has_steps and run.conversation_id:
                     from app.core.conversation_window import get_windowed_history
 
-                    history = await get_windowed_history(db, run.conversation_id, exclude_last=True)
+                    history = await get_windowed_history(
+                        db, run.conversation_id, exclude_last=run.user_message_id is not None)
                 error = None
                 async for chunk in orchestrator.stream_message(
                     agent_id=run.agent_id, message=message, chat_history=history, db=db,
@@ -324,33 +323,36 @@ class RunExecutor:
         """Add the user's message to the conversation, once. Returns the text for the model."""
         request = run.request or {}
         if run.user_message_id is None:
-            from app.core.memory_extraction import save_explicit_fact
-            from app.core.project_memory_service import (
-                detect_project_switch,
-                get_active_project,
-                handle_project_switch,
-            )
-
-            async with store.fenced(turn.lease) as (db, locked):
-                message = Message(conversation_id=locked.conversation_id, role="user", content=request["message"])
-                db.add(message)
-                await db.flush()
-                notice = ""
-                project = await get_active_project(db, run.agent_id)
-                new = await detect_project_switch(db, request["message"])
-                if new and new != project:
-                    notice, project = await handle_project_switch(db, run.agent_id, project, new), new
-                    store.add_event(db, locked, "project_switch", {"project_id": new})
-                agent = await db.get(Agent, run.agent_id)
-                await save_explicit_fact(db, agent, request["message"])
-                locked.user_message_id = message.id
-                locked.request = {**request, "notice": notice, "project_id": project}
-                await db.flush()
-                run.user_message_id, run.request = message.id, locked.request
+            if request.get("tentative"):
+                if not await self._switches_project(run):
+                    return request["message"]  # saved when it is confirmed and has ended
+                await self._confirmed(run)  # the answer depends on the switch, so it can't be tentative
+            async with store.fenced(turn.lease) as (_db, locked):
+                await conversation.save_request(_db, locked)
+                run.user_message_id, run.request = locked.user_message_id, locked.request
                 request = run.request
         if request.get("notice"):
             return f"[System: {request['notice']}]\n\n{request['message']}"
         return request["message"]
+
+    async def _switches_project(self, run: AgentRun) -> bool:
+        from app.core.project_memory_service import detect_project_switch, get_active_project
+
+        async with store.session() as db:
+            new = await detect_project_switch(db, run.request["message"])
+            return bool(new) and new != await get_active_project(db, run.agent_id)
+
+    async def _confirmed(self, run: AgentRun) -> None:
+        async with store.listen(run.id) as changed:
+            while True:
+                changed.clear()
+                now = await store.get(run.id, run.user_id)
+                if now is None or not now.tentative:
+                    return
+                try:
+                    await asyncio.wait_for(changed.wait(), _POLL_SECONDS)
+                except asyncio.TimeoutError:
+                    pass
 
     async def _settle(self, run: AgentRun, turn: DurableTurn, reply: Reply, drive: asyncio.Task) -> None:
         """Record how the run ended, with its reply, in one transaction."""
@@ -383,27 +385,15 @@ class RunExecutor:
         extract = False
         async with store.fenced(turn.lease) as (db, locked):
             ended = status not in ("paused", "queued")
-            if ended and locked.conversation_id:
-                content = text if status == "succeeded" else f"{text}\n\n[{error}]".strip()
-                steps = [{"type": "tool_start", "content": e.tool, "input": json.dumps(e.arguments, default=str)}
-                         for e in await store.effects_of(db, run.id)]
-                db.add(Message(conversation_id=locked.conversation_id, role="assistant", content=content,
-                               tool_calls={"steps": steps} if steps else None))
-                agent = await db.get(Agent, run.agent_id)
-                if status == "succeeded" and agent:
-                    from app.core.memory_extraction import after_turn
-
-                    extract = await after_turn(db, agent, run.request["message"], text, locked.conversation_id,
-                                               run.request.get("project_id"))
+            if ended and locked.conversation_id and not locked.tentative:
+                await conversation.save_request(db, locked)  # a tentative run that was confirmed meanwhile
+                extract = await conversation.save_reply(db, locked, status, text, error)
+                run.request = locked.request
             await store.end(db, locked, status, error=error, code=code, text_=text if ended else None)
+            if locked.tentative and status == "cancelled":
+                await conversation.forget(db, locked)
         if extract:
-            from app.api.routes.chat import _auto_extract_memories
-            from app.core.memory_extraction import extract_now
-
-            extract_now(_auto_extract_memories(
-                agent_id=agent.id, user_message=run.request["message"], assistant_response=text,
-                llm_provider=agent.llm_provider, llm_model=agent.llm_model,
-                project_id=run.request.get("project_id"), conversation_id=run.conversation_id))
+            await conversation.extract(run, text)
 
 
 run_executor = RunExecutor()
