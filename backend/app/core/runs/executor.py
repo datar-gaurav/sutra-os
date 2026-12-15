@@ -49,8 +49,10 @@ class Refused(Exception):
 class Reply:
     """The text streamed so far, stored as events in small batches."""
 
-    def __init__(self, lease: store.Lease):
-        self.lease = lease
+    def __init__(self, turn: DurableTurn):
+        self.lease = turn.lease
+        self._turn = turn
+        self._later: asyncio.Task | None = None
         self.parts: list[tuple[int, str]] = []
         self._buffer = ""
         self._lock = asyncio.Lock()
@@ -72,11 +74,41 @@ class Reply:
                 else:  # text after that point came from a model call that was given up
                     keep = event.data["keep_text_through_seq"]
                     self.parts = [p for p in self.parts if p[0] <= keep]
+        await self._match_saved_steps()
+
+    async def _match_saved_steps(self) -> None:
+        """Show exactly what the saved steps say.
+
+        Events can't tell: the last words before a tool may have been lost in the
+        crash, or stored after the step that contains them.
+        """
+        said = await self._turn.saved_text()
+        if said == self.text:
+            return
+        async with store.fenced(self.lease) as (db, run):
+            store.add_event(db, run, "text_reset", {"keep_text_through_seq": 0})
+            self.parts = [(store.add_event(db, run, "token", content=said), said)] if said else []
+            run.safe_seq = run.last_seq
 
     async def add(self, piece: str) -> None:
         self._buffer += piece
         if time.monotonic() - self._flushed >= _FLUSH_SECONDS:
             await self.flush()
+        elif self._later is None or self._later.done():
+            # The model may be about to wait for a tool; don't hold its last words back until then.
+            self._later = asyncio.create_task(self._flush_soon())
+
+    async def _flush_soon(self) -> None:
+        await asyncio.sleep(_FLUSH_SECONDS)
+        try:
+            await self.flush()
+        except store.LeaseLost:
+            pass  # the lease watcher stops the run
+
+    async def close(self) -> None:
+        """Let a late flush finish, so nothing is written after the run's last event."""
+        if self._later:
+            await asyncio.gather(self._later, return_exceptions=True)
 
     async def flush(self) -> None:
         async with self._lock:
@@ -96,6 +128,7 @@ class Reply:
                 keep = run.safe_seq
                 store.add_event(db, run, "text_reset", {"keep_text_through_seq": keep})
             self.parts = [p for p in self.parts if p[0] <= keep]
+        await self._match_saved_steps()
 
 
 class RunExecutor:
@@ -175,13 +208,14 @@ class RunExecutor:
     # ── One run ──────────────────────────────────────────────────────────
 
     async def _run(self, run: AgentRun, turn: DurableTurn) -> None:
-        reply = Reply(turn.lease)
+        reply = Reply(turn)
         turn.before_event = reply.flush
         drive = asyncio.create_task(self._drive(run, turn, reply))
         watch = asyncio.create_task(self._watch(turn, drive))
         await asyncio.wait([drive])
         watch.cancel()
         await asyncio.gather(watch, return_exceptions=True)
+        await reply.close()
         try:
             await self._settle(run, turn, reply, drive)
         except store.LeaseLost:

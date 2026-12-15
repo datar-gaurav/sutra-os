@@ -23,6 +23,7 @@ from app.core.agent_manager import agent_manager
 from app.core.callbacks import UsageCallbackHandler
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
 from app.core.prompt_cache import prompt_cache
+from app.core.model_errors import is_retriable, is_too_large
 from app.core.retry import RetryConfig, retry_with_backoff
 from app.core.turn_run import (
     EmptyCompletionError,
@@ -60,50 +61,6 @@ def _extract_text(content) -> str:
             b.get("text", "") if isinstance(b, dict) else str(b) for b in content
         )
     return str(content) if content else ""
-
-
-# Error patterns that should trigger automatic fallback to the next priority model
-_RETRIABLE_PATTERNS = [
-    "429",
-    "rate limit",
-    "rate_limit",
-    "quota",
-    "resource_exhausted",
-    "too many requests",
-    "model_not_found",
-    "model not found",
-    "model_decommissioned",
-    "deprecated",
-    "does not exist",
-    "not available",
-    "insufficient_quota",
-    "billing",
-    "overloaded",
-    "502",
-    "503",
-    "504",
-    "timed out",
-    "connection error",
-    "capacity",
-]
-
-
-def _is_retriable_llm_error(error: Exception) -> bool:
-    """Check if an LLM error should trigger fallback to the next priority model."""
-    if isinstance(error, UnsafeToRetry):
-        return False
-    if isinstance(error, (EmptyCompletionError, TimeoutError)):
-        return True
-    error_str = str(error).lower()
-    return any(p in error_str for p in _RETRIABLE_PATTERNS)
-
-
-def _is_too_large(error: Exception) -> bool:
-    """Whether the model refused the prompt for its length."""
-    if isinstance(error, UnsafeToRetry):
-        return False
-    # A whole number only: the random id in a tool's name can contain "413".
-    return bool(re.search(r"(?<![0-9a-z])413(?![0-9a-z])|too large|context_length", str(error).lower()))
 
 
 def _get_llm_retry() -> RetryConfig:
@@ -388,6 +345,7 @@ class Orchestrator:
         db: AsyncSession | None = None,
         purpose_override_id: str | None = None,
         reply_channel: str | None = None,
+        turn: TurnRun | None = None,
     ) -> dict[str, Any]:
         """Route a message to a specific agent and return the response.
 
@@ -407,7 +365,7 @@ class Orchestrator:
                 return {"output": refusal, "error": True}
             with priority_gate.turn():
                 return await self._route_message_impl(
-                    agent_id, message, chat_history, db, purpose_override_id=purpose_override_id,
+                    agent_id, message, chat_history, db, purpose_override_id=purpose_override_id, turn=turn,
                 )
 
     async def _route_message_impl(
@@ -417,6 +375,7 @@ class Orchestrator:
         chat_history: list[dict] | None = None,
         db: AsyncSession | None = None,
         purpose_override_id: str | None = None,
+        turn: TurnRun | None = None,
     ) -> dict[str, Any]:
         info = agent_manager.get_info(agent_id)
         if not info:
@@ -449,7 +408,7 @@ class Orchestrator:
         excluded_models: set[tuple[str, str]] = set()
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
-        run = TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
+        run = turn or TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
 
         for attempt in range(max_fallback_attempts):
             try:
@@ -460,6 +419,7 @@ class Orchestrator:
                         purpose_override_id=purpose_override_id,
                         loaded_skills=loaded_skills,
                         checkpointer=run.saver,
+                        tool_hook=run.tool_call,
                     )
                 )
             except RuntimeError as e:
@@ -628,7 +588,7 @@ class Orchestrator:
                     return {"output": output, "intermediate_steps": []}
 
                 # Auto-fallback for retriable LLM errors (rate limit, model not found, etc.)
-                if routed_provider and routed_model and _is_retriable_llm_error(e):
+                if routed_provider and routed_model and is_retriable(e):
                     logger.warning(
                         f"Retriable error on {routed_provider}/{routed_model}: {e} — "
                         f"falling back to next model (attempt {attempt + 1})"
@@ -638,7 +598,7 @@ class Orchestrator:
                     continue
 
                 # Catch 413 / context-too-large and retry with aggressively trimmed context
-                if not tools_done and _is_too_large(e) and await run.may_start_over(executor):
+                if not tools_done and is_too_large(e) and await run.may_start_over(executor):
                     logger.warning(f"Payload too large for agent {agent_id}, retrying with emergency trim")
                     try:
                         trimmed = emergency_trim(messages)
@@ -962,7 +922,7 @@ class Orchestrator:
                     return
 
                 # Auto-fallback for retriable LLM errors (rate limit, model not found, etc.)
-                if routed_provider and routed_model and _is_retriable_llm_error(e):
+                if routed_provider and routed_model and is_retriable(e):
                     logger.warning(
                         f"Retriable error on {routed_provider}/{routed_model}: {e} — "
                         f"falling back to next model (attempt {attempt + 1})"
@@ -975,7 +935,7 @@ class Orchestrator:
                     continue
 
                 # Catch 413 / context-too-large and retry with aggressively trimmed context
-                if not tools_done and _is_too_large(e) and await run.may_start_over(executor):
+                if not tools_done and is_too_large(e) and await run.may_start_over(executor):
                     logger.warning(f"Payload too large for agent {agent_id} (stream), retrying with emergency trim")
                     try:
                         trimmed = emergency_trim(messages)

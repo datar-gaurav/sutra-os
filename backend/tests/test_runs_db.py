@@ -242,7 +242,7 @@ async def test_no_retry_path_repeats_an_interrupted_action(env, layer):
         async def yes(*_):
             return True
 
-        env.mp.setattr(orch, "_is_too_large", lambda e: True)
+        env.mp.setattr(orch, "is_too_large", lambda e: True)
         env.mp.setattr(turn.DurableTurn, "may_start_over", yes)
     if layer == "tool_call":
         def start_over(self, **extra):
@@ -258,6 +258,35 @@ async def test_no_retry_path_repeats_an_interrupted_action(env, layer):
     assert done(env) == ["send_note:x"]
     assert [e.status for e in await effects(env, run)] == ["unknown"]
     assert row.result.count("Done") == 0
+
+
+async def test_text_cut_off_by_a_crash_is_made_whole(env):
+    """The last words before a tool were streamed but not yet stored when the process died."""
+    run = await new()
+    env.mp.setenv("LOSE_TEXT_AFTER", "I")
+    await crash(env, "during_send", [[say("I"), say("'ll send it. "), call("send_note", {"text": "x"})],
+                                     [say("Done.")]], run)
+    row = await until(run, "outcome_unknown")
+    shown = replay(await events(run))
+    assert shown == row.result == "I'll send it. "
+    effect = (await effects(env, run))[0]
+    await store.resolve_effect(run.id, effect.id, run.user_id, "applied", None, True)
+    row = await until(run, "succeeded")
+    assert row.result == replay(await events(run)) == "I'll send it. Done."
+    assert done(env) == ["send_note:x"]
+
+
+async def test_text_before_a_slow_tool_is_not_held_back(env):
+    gate = asyncio.Event()
+    env.hooks["during_send_note"] = gate.wait
+    env.server.script = [[say("I"), say("'ll send it. "), call("send_note", {"text": "x"})], [say("Done.")]]
+    run = await new()
+    await env.executor()
+    async with asyncio.timeout(10):
+        while replay(await events(run)) != "I'll send it. ":
+            await asyncio.sleep(0.02)
+    gate.set()
+    assert (await until(run, "succeeded")).result == "I'll send it. Done."
 
 
 async def test_crash_after_the_result_is_recorded_replays_it(env):

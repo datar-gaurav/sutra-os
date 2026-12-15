@@ -15,19 +15,38 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.core.chat_models import EmptyCompletionError
+from app.core.read_only_tools import is_read_only
 
 
 class UnsafeToRetry(RuntimeError):
     """Retrying could run a tool a second time."""
 
 
+def mark_tool_error(error: BaseException, tool: str) -> None:
+    """Remember that a tool raised this, whatever library the error comes from."""
+    try:
+        error.sutra_tool = tool
+    except AttributeError:
+        pass
+
+
 class TurnRun:
-    tool_call = None  # wraps each tool call; see app/core/runs/turn.py
+    acted = False  # a tool that may have effects was started
 
     def __init__(self):
         self.saver = InMemorySaver()
         self._config = {"configurable": {"thread_id": uuid.uuid4().hex}}
         self._started = False
+
+    async def tool_call(self, request: Any, execute: Any) -> Any:
+        """Wraps each tool call; see app/core/runs/turn.py for durable runs."""
+        name = request.tool_call["name"]
+        self.acted = self.acted or request.tool is not None and not is_read_only(name)
+        try:
+            return await execute(request)
+        except Exception as e:
+            mark_tool_error(e, name)
+            raise
 
     def config(self, **extra: Any) -> dict[str, Any]:
         return {**self._config, **extra}
@@ -75,6 +94,14 @@ def tool_names(messages: list[BaseMessage], already: int) -> list[str]:
     return list(dict.fromkeys(m.name or "a tool" for m in messages[already:] if isinstance(m, ToolMessage)))
 
 
+def message_text(message: BaseMessage) -> str:
+    """The text of one message as it was streamed, without separators."""
+    if isinstance(message.content, str):
+        return message.content
+    return "".join(b if isinstance(b, str) else b.get("text", "") if b.get("type") == "text" else ""
+                   for b in message.content)
+
+
 def reply_text(messages: list[BaseMessage], already: int) -> str:
     """The turn's last non-empty reply. Skips the history, which holds older replies."""
     for msg in reversed(messages[already:]):
@@ -103,4 +130,4 @@ def failure_text(error: BaseException, tools: list[str]) -> str:
     return f"{text} (already done in this turn: {', '.join(tools)})" if tools else text
 
 
-__all__ = ["EmptyCompletionError", "TurnRun", "UnsafeToRetry", "failure_text", "no_reply", "reply_text", "tool_names"]
+__all__ = ["EmptyCompletionError", "TurnRun", "UnsafeToRetry", "failure_text", "mark_tool_error", "message_text", "no_reply", "reply_text", "tool_names"]

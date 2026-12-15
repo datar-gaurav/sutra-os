@@ -21,7 +21,7 @@ from sqlalchemy import select
 from app.core.read_only_tools import is_read_only
 from app.core.runs import store
 from app.core.runs.checkpoints import RunSaver
-from app.core.turn_run import TurnRun, UnsafeToRetry, reply_text
+from app.core.turn_run import TurnRun, UnsafeToRetry, mark_tool_error, message_text, reply_text
 from app.models.agent_run import RunEffect
 
 _MAX_EVENT_CHARS = 20_000
@@ -83,6 +83,12 @@ class DurableTurn(TurnRun):
                 return reply_text(self._saved, _base_length(self._saved)) or None
         return None
 
+    async def saved_text(self) -> str:
+        """What the model said in the steps saved so far. Text streamed after them will be said again."""
+        saved = await self.saver.latest()
+        messages = (saved.checkpoint["channel_values"].get("messages") or []) if saved else []
+        return "".join(message_text(m) for m in messages[_base_length(messages):] if isinstance(m, AIMessage))
+
     # ── TurnRun ──────────────────────────────────────────────────────────
 
     def config(self, **extra: Any) -> dict[str, Any]:
@@ -139,6 +145,7 @@ class DurableTurn(TurnRun):
             # A tool that fails part-way may have acted, for example a request that timed out.
             await self._finish(key, "failed" if read_only else "unknown", {"error": type(e).__name__})
             if read_only:
+                mark_tool_error(e, call["name"])
                 raise
             raise self._stop(OutcomeUnknown(f"'{call['name']}' failed and may already have taken effect")) from e
         else:

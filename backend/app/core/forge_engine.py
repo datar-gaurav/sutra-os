@@ -264,7 +264,10 @@ async def run_coding(
 
     Yields progress events: {event: "log"|"done"|"error", message: str}
     """
-    from langgraph.prebuilt import create_react_agent
+    from langgraph.prebuilt import ToolNode, create_react_agent
+
+    from app.core.model_errors import is_rate_limited
+    from app.core.turn_run import TurnRun
     from app.tools.os_tools import (
         list_directory, read_file, write_file, run_shell_command, search_files,
     )
@@ -308,9 +311,10 @@ async def run_coding(
         for attempt in range(max_retries + 1):
             try:
                 llm = _build_coding_llm(provider, model)
-                agent = create_react_agent(llm, tools)
+                agent = create_react_agent(llm, ToolNode(tools, awrap_tool_call=TurnRun().tool_call))
 
                 async for state in agent.astream(inputs, config=config, stream_mode="values"):
+                    inputs = {"messages": state["messages"]}  # a retry goes on from here
                     last = state["messages"][-1]
                     msg_type = type(last).__name__
                     content = getattr(last, "content", "") or ""
@@ -358,11 +362,7 @@ async def run_coding(
                 return  # Success — exit retry loop
 
             except Exception as e:
-                error_str = str(e).lower()
-                is_rate_limit = "rate" in error_str and "limit" in error_str
-                is_429 = "429" in str(e)
-
-                if (is_rate_limit or is_429) and attempt < max_retries:
+                if is_rate_limited(e) and attempt < max_retries:
                     delay = base_delay * (2 ** attempt)
                     yield {"event": "log", "message": f"Rate limited. Retrying in {delay:.0f}s (attempt {attempt + 1}/{max_retries})..."}
                     await asyncio.sleep(delay)
