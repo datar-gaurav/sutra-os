@@ -199,6 +199,9 @@ class Settings(BaseSettings):
     # Prompt cache
     prompt_cache_ttl: int = 1800          # seconds (30 min)
     prompt_cache_max_messages: int = 3    # last N messages in cache key
+    # S1.4: "stable" keeps the prompt prefix identical across turns (local
+    # prompt-cache reuse); "legacy" restores the old per-turn system messages.
+    prompt_cache_layout: str = "stable"
 
     # Conversation windowing
     conversation_window_size: int = 20

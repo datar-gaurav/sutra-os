@@ -877,49 +877,74 @@ class Orchestrator:
         chat_history: list[dict] | None = None,
         memory_context: str = "",
     ):
-        """Convert chat history + current message to LangChain messages."""
+        """Convert chat history + current message to LangChain messages.
+
+        Layout "stable" (default, S1.4) keeps everything before the history
+        byte-identical across turns so local servers (llama.cpp) can reuse the
+        cached prompt: only a date line sits up front; the time, memory recall
+        and @mention hint ride on the final user message. Layout "legacy"
+        restores the previous order (per-second time system message first).
+        """
         import re
-        messages = []
 
-        if memory_context:
-            messages.append(SystemMessage(content=memory_context))
-
-        # Time context injection
-        now = datetime.now(timezone.utc)
-        # We provide UTC and the user's requested Pacific Time
-        # Since the server is likely in the same TZ or we just want to be explicit:
         import pytz
+
+        from app.config import settings
+
         pacific = pytz.timezone("America/Los_Angeles")
+        now = datetime.now(timezone.utc)
         now_pacific = datetime.now(pacific)
-        
         time_hint = (
             f"Current UTC Time: {now.strftime('%Y-%m-%d %H:%M:%S')} UTC.\n"
             f"User's Local Time (Pacific): {now_pacific.strftime('%Y-%m-%d %H:%M:%S')} (America/Los_Angeles).\n"
             f"Today is {now_pacific.strftime('%A, %B %d, %Y')}."
         )
-        messages.append(SystemMessage(content=time_hint))
 
-        # @Mention Detection
+        mention_hint = ""
         mentions = re.findall(r"@(\w+)", message)
         if mentions:
             agent_list = ", ".join(f'"{m}"' for m in mentions)
-            hint = (
+            mention_hint = (
                 f"IMPORTANT — The user has explicitly tagged the following agent(s) by name: {agent_list}. "
                 "You MUST use the 'ask_agent' tool to delegate the relevant sub-task(s) to each tagged agent. "
                 "Do NOT attempt to handle a tagged agent's portion of the task yourself. "
                 "Extract the specific task intended for each tagged agent from the user's message, "
                 "call ask_agent for each one, and incorporate their responses into your final answer."
             )
-            messages.append(SystemMessage(content=hint))
 
-        if chat_history:
-            for msg in chat_history:
-                if msg["role"] == "user":
-                    messages.append(HumanMessage(content=msg["content"]))
-                elif msg["role"] == "assistant":
-                    messages.append(AIMessage(content=msg["content"]))
+        history: list = []
+        for msg in chat_history or []:
+            if msg["role"] == "user":
+                history.append(HumanMessage(content=msg["content"]))
+            elif msg["role"] == "assistant":
+                history.append(AIMessage(content=msg["content"]))
 
-        messages.append(HumanMessage(content=message))
+        layout = getattr(settings, "prompt_cache_layout", "stable")
+        if layout == "legacy":
+            messages = []
+            if memory_context:
+                messages.append(SystemMessage(content=memory_context))
+            messages.append(SystemMessage(content=time_hint))
+            if mention_hint:
+                messages.append(SystemMessage(content=mention_hint))
+            messages.extend(history)
+            messages.append(HumanMessage(content=message))
+            return messages
+
+        # Stable layout: date changes once a day, so the prefix stays cacheable.
+        messages = [SystemMessage(content=(
+            f"Today is {now_pacific.strftime('%A, %B %d, %Y')} (America/Los_Angeles). "
+            "The exact current time and any relevant memories are given in a "
+            "[Context] block at the start of the latest user message."
+        ))]
+        messages.extend(history)
+        context_parts = [time_hint]
+        if memory_context:
+            context_parts.append(memory_context)
+        if mention_hint:
+            context_parts.append(mention_hint)
+        context_block = "[Context]\n" + "\n\n".join(context_parts) + "\n[/Context]"
+        messages.append(HumanMessage(content=f"{context_block}\n\n{message}"))
         return messages
 
     async def _check_daily_token_budget(self, agent_id: str, db: AsyncSession) -> str | None:
