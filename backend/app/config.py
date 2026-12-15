@@ -24,6 +24,10 @@ class Settings(BaseSettings):
 
     # Ollama
     ollama_base_url: str = "http://localhost:11434"
+    # JSON object of per-model options, keyed by Ollama model name (a key without
+    # a tag matches every tag). Supported: num_ctx (int), keep_alive ("30m", -1, …).
+    # Unlisted models keep Ollama's default context and keep_alive "1m".
+    ollama_model_options: str = ""
 
     # LLM API Keys (optional — managed via UI but can be seeded from env)
     openai_api_key: str = ""

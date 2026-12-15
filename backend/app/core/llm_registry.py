@@ -67,16 +67,20 @@ class LLMRegistry:
         tags = [f"provider:{provider}", f"model:{model}"]
 
         if provider == "ollama":
-            import os as _os
-            ollama_url = _os.environ.get("OLLAMA_BASE_URL") or settings.ollama_base_url
-            return ChatOllama(
+            from app.core.ollama_options import model_options, ollama_base_url
+
+            opts = model_options(model)
+            ollama_kwargs: dict[str, Any] = dict(
                 model=model,
-                base_url=ollama_url,
+                base_url=ollama_base_url(),
                 temperature=temperature,
                 num_predict=max_tokens,
-                keep_alive="1m",
+                keep_alive=opts["keep_alive"],
                 tags=tags,
             )
+            if opts["num_ctx"]:
+                ollama_kwargs["num_ctx"] = opts["num_ctx"]
+            return ChatOllama(**ollama_kwargs)
         elif provider == "openai":
             api_key = self._get_api_key(provider, settings.openai_api_key)
             return ChatOpenAI(
