@@ -108,6 +108,21 @@ def _get_llm_retry() -> RetryConfig:
     )
 
 
+def _turn_hint() -> str:
+    """What the model has to know about how this turn was asked."""
+    from app.core.thinking import VOICE, current_kind
+
+    hints = []
+    if current_kind(False) == VOICE:
+        hints.append("The user is speaking and your answer is read aloud: use a few short plain sentences, "
+                     "no lists, headings or markup.")
+    if tools_limited():
+        hints.append("In this conversation you can't send, save, create, change or delete anything. If asked to, "
+                     "say that you can't do it here and that it needs a new typed conversation. "
+                     "Never say that you did it.")
+    return "\n".join(hints)
+
+
 async def _fetch_memory_context(agent_id: str, query: str, db: AsyncSession) -> str:
     """Return a formatted string of critical, core, recalled and project memories."""
     from app.core.memory_service import memory_service
@@ -1102,6 +1117,9 @@ class Orchestrator:
                 history.append(HumanMessage(content=msg["content"]))
             elif msg["role"] == "assistant":
                 history.append(AIMessage(content=msg["content"]))
+
+        if turn_hint := _turn_hint():
+            mention_hint = "\n\n".join(filter(None, (mention_hint, turn_hint)))
 
         layout = getattr(settings, "prompt_cache_layout", "stable")
         if layout == "legacy":
