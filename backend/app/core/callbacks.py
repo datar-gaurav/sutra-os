@@ -12,6 +12,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.execution_profile import model_is_local
+from app.core.priority import is_background, priority_gate
 from app.db.session import async_session_factory
 from app.models.usage import ModelUsage, ModelLimit
 from app.config import settings
@@ -68,6 +70,10 @@ class UsageCallbackHandler(AsyncCallbackHandler):
             # We didn't tag it properly, so we skip usage tracking
             logger.debug(f"Missing tracking tags in tags: {tags}")
             return
+
+        # Background agent runs yield a local model to the user between calls.
+        if is_background() and model_is_local(provider, model):
+            await priority_gate.wait_for_quiet(quiet=3.0, max_wait=300.0)
 
         today = datetime.datetime.now(datetime.timezone.utc).date()
 

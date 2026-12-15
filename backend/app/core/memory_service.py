@@ -6,12 +6,14 @@ import math
 import re
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.execution_profile import agents_are_private, profile_scope
-from app.core.embeddings import embedding_service
+from app.core.embeddings import embedding_service, same_vector_space
+from app.core.job_runner import enqueue
 from app.models.memory import Memory, MemoryTier, MemoryType
+from app.models.memory_embedding import MemoryEmbedding
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +32,8 @@ def _setting(key: str, fallback):
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
+    if len(a) != len(b):
+        return 0.0  # different models; zip() would silently compare a prefix
     dot = sum(x * y for x, y in zip(a, b))
     mag_a = math.sqrt(sum(x**2 for x in a))
     mag_b = math.sqrt(sum(x**2 for x in b))
@@ -38,12 +42,74 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     return dot / (mag_a * mag_b)
 
 
+_STOPWORDS = frozenset(
+    "a an and are as at be but by did do does for from had has have how i in is it its me my of on or "
+    "our should so that the their them they this to was we were what when where which who why will "
+    "with would you your user".split()
+)
+
+
+def _keywords(text: str) -> set[str]:
+    words = set()
+    for w in re.findall(r"[a-z0-9]+(?:'[a-z]+)?", text.lower()):
+        w = w.removesuffix("'s")
+        if w in _STOPWORDS:
+            continue
+        # Enough stemming to match plurals ("meetings" / "meeting").
+        words.add(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    return words
+
+
 def _keyword_score(query: str, content: str) -> float:
-    qwords = set(query.lower().split())
-    cwords = set(content.lower().split())
+    """Share of the query's meaningful words found in the content."""
+    qwords = _keywords(query)
     if not qwords:
         return 0.0
-    return len(qwords & cwords) / len(qwords)
+    return len(qwords & _keywords(content)) / len(qwords)
+
+
+async def score_memories(
+    db: AsyncSession, query: str, memories: list[Memory]
+) -> list[tuple[float, Memory]]:
+    """Score by meaning where a comparable vector exists, by keywords otherwise."""
+    query_vec = await embedding_service.aembed(query, kind="query")
+    vectors: dict[str, list[float]] = {}
+    if query_vec:
+        model = embedding_service.identity()
+        if embedding_service.mode() == "local":
+            rows = await db.execute(
+                select(MemoryEmbedding).where(
+                    MemoryEmbedding.model == model,
+                    MemoryEmbedding.dim == len(query_vec),
+                    MemoryEmbedding.memory_id.in_([m.id for m in memories]),
+                )
+            )
+            vectors = {row.memory_id: json.loads(row.vector) for row in rows.scalars().all()}
+        else:
+            for m in memories:
+                vec = json.loads(m.embedding) if m.embedding else None
+                if vec and same_vector_space(query_vec, model, vec):
+                    vectors[m.id] = vec
+
+    sims = {mid: _cosine_similarity(query_vec, vec) for mid, vec in vectors.items()}
+    # A memory saved moments ago may not have a vector yet. Place it on the same
+    # scale: average for this query, up to the best match if its keywords fit.
+    middle = sorted(sims.values())[len(sims) // 2] if sims else 0.0
+    best = max(sims.values(), default=0.0)
+
+    scored: list[tuple[float, Memory]] = []
+    for m in memories:
+        if m.id in sims:
+            # Blend: 60% similarity + 20% importance + 20% decay
+            score = 0.6 * sims[m.id] + 0.2 * m.importance_score + 0.2 * m.decay_score
+        elif sims:
+            sim = middle + (best - middle) * _keyword_score(query, m.content)
+            score = 0.6 * sim + 0.2 * m.importance_score + 0.2 * m.decay_score
+        else:
+            score = 0.5 * _keyword_score(query, m.content) + 0.3 * m.importance_score + 0.2 * m.decay_score
+        scored.append((score, m))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return scored
 
 
 def calculate_decay_score(memory: Memory) -> float:
@@ -89,7 +155,9 @@ class MemoryService:
         source: str = "auto",
         project_id: str | None = None,
     ) -> Memory:
-        embedding = await embedding_service.aembed(content)
+        # Local vectors are added in the background, so saving never waits for them.
+        local = embedding_service.mode() == "local"
+        embedding = None if local else await embedding_service.aembed(content)
         memory = Memory(
             agent_id=agent_id,
             type=memory_type,
@@ -104,6 +172,8 @@ class MemoryService:
         db.add(memory)
         await db.flush()
         await db.refresh(memory)
+        if local:
+            await enqueue(db, "embed_memories", {}, unique=True)
         logger.debug(f"Saved {tier} memory ({memory_type}) for agent={agent_id} project={project_id}: {content[:60]}")
         return memory
 
@@ -115,8 +185,13 @@ class MemoryService:
         if not memory or memory.is_deleted:
             return None
         memory.content = new_content
-        embedding = await embedding_service.aembed(new_content)
-        memory.embedding = json.dumps(embedding) if embedding else None
+        await db.execute(delete(MemoryEmbedding).where(MemoryEmbedding.memory_id == memory_id))
+        if embedding_service.mode() == "local":
+            memory.embedding = None
+            await enqueue(db, "embed_memories", {}, unique=True)
+        else:
+            embedding = await embedding_service.aembed(new_content)
+            memory.embedding = json.dumps(embedding) if embedding else None
         memory.decay_score = calculate_decay_score(memory)
         await db.flush()
         return memory
@@ -231,20 +306,7 @@ class MemoryService:
         if not memories:
             return []
 
-        query_embedding = await embedding_service.aembed(query)
-
-        scored: list[tuple[float, Memory]] = []
-        for m in memories:
-            if query_embedding and m.embedding:
-                mem_emb = json.loads(m.embedding)
-                sim = _cosine_similarity(query_embedding, mem_emb)
-                # Blend: 60% similarity + 20% importance + 20% decay
-                score = 0.6 * sim + 0.2 * m.importance_score + 0.2 * m.decay_score
-            else:
-                score = 0.5 * _keyword_score(query, m.content) + 0.3 * m.importance_score + 0.2 * m.decay_score
-            scored.append((score, m))
-
-        scored.sort(key=lambda x: x[0], reverse=True)
+        scored = await score_memories(db, query, list(memories))
         top = [m for score, m in scored[:limit] if score > 0.05]
 
         # Update access stats

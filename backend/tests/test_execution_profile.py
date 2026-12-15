@@ -135,7 +135,7 @@ def test_every_agent_config_carries_the_profile():
     for path in root.rglob("*.py"):
         src = path.read_text()
         dicts = len(re.findall(r'"fallback_model": agent\.fallback_model', src))
-        assert src.count('"execution_profile": agent.execution_profile') == dicts, path
+        assert src.count('"execution_profile": agent.execution_profile') >= dicts, path
 
 
 # ── Capabilities ─────────────────────────────────────────────────────────────

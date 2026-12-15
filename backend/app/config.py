@@ -213,11 +213,19 @@ class Settings(BaseSettings):
 
     # Conversation windowing
     conversation_window_size: int = 20
+    # Older messages leave the window this many at a time, so the prompt prefix
+    # stays cacheable between steps.
+    conversation_window_step: int = 10
     summary_llm_provider: str = "groq"
     summary_llm_model: str = "llama-3.1-8b-instant"
     summary_cache_ttl: int = 3600         # 1 hour
 
     # ── Memory (Phase 5.1) ─────────────────────────────────────────────────
+    # "deferred" queues extraction until the assistant is idle; "immediate" runs
+    # it right after each reply (the old behaviour); "off" disables it.
+    memory_extraction_mode: str = "deferred"
+    background_idle_seconds: int = 60       # quiet time before background model work
+    background_max_defer_minutes: int = 30  # longest wait under memory pressure
     memory_decay_half_life_days: int = 7
     memory_consolidation_age_days: int = 14
     memory_consolidation_decay_threshold: float = 0.1
@@ -228,6 +236,16 @@ class Settings(BaseSettings):
     # Project memory
     project_compaction_cron: str = "30 3 * * *"
     project_files_root: str = "data/projects"
+
+    # Embeddings: "auto" (OpenAI if a key is set, else Ollama), "local" (the
+    # server below) or "none". private_local turns always use the local server.
+    embedding_provider: str = "auto"
+    local_embedding_url: str = "http://127.0.0.1:8083/v1"
+    local_embedding_model: str = "nomic-embed-text-v1.5"
+    local_embedding_query_prefix: str = "search_query: "
+    local_embedding_document_prefix: str = "search_document: "
+    embedding_query_timeout_ms: int = 250   # then fall back to keyword matching
+    embedding_idle_seconds: int = 2         # quiet time before embedding new memories
 
     # Embedding batcher
     embedding_batch_size: int = 20

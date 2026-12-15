@@ -288,3 +288,27 @@ async def resilience_health():
         "prompt_cache": prompt_cache.stats,
         "watchdog": watchdog.stats,
     }
+
+
+@router.get("/runtime")
+async def runtime_status(db: AsyncSession = Depends(get_db)):
+    """Connection pool, model priority, background jobs and privacy blocks."""
+    from app.core.execution_profile import blocked_counts, system_profile
+    from app.core.embeddings import embedding_service
+    from app.core.job_runner import job_runner
+    from app.core.priority import memory_pressure_level, priority_gate
+    from app.db.session import pool_status
+
+    return {
+        "db_pool": pool_status(),
+        "priority": {
+            "active_turns": priority_gate.active,
+            "background_agent_runs": priority_gate.background_runs,
+            "idle_seconds": round(priority_gate.idle_seconds(), 1),
+        },
+        "background": await job_runner.status(db),
+        "execution_profile": system_profile(),
+        "private_local_blocked": dict(blocked_counts),
+        "embeddings": {"mode": embedding_service.mode(), "model": embedding_service.identity()},
+        "memory_pressure_level": memory_pressure_level(),
+    }

@@ -22,6 +22,7 @@ from sqlalchemy import select
 FORGE_FEEDBACK = 1
 
 from app.config import settings
+from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
 from app.core.agent_manager import agent_manager
 from app.core.orchestrator import orchestrator
 from app.db.session import async_session_factory
@@ -185,12 +186,22 @@ async def _route_with_history(
         # Update conversation timestamp
         conversation.updated_at = datetime.now(timezone.utc)
         conv_id = conversation.id
+        extract_immediately = False
+        from app.models.agent import Agent
+
+        agent_row = await db.get(Agent, agent_id)
+        if agent_row and not response.get("error"):
+            await save_explicit_fact(db, agent_row, message)
+            extract_immediately = await after_turn(
+                db, agent_row, message, response["output"], conv_id, project_id
+            )
         await db.commit()
 
-    # Fire-and-forget: auto-extract memories
+    if not extract_immediately:
+        return response
     try:
         info = agent_manager.get_info(agent_id) or {}
-        asyncio.create_task(_auto_extract_memories_bg(
+        extract_now(_auto_extract_memories_bg(
             agent_id=agent_id,
             user_message=message,
             assistant_response=response["output"],

@@ -81,9 +81,7 @@ async def _search_project_memories(
     db: AsyncSession, project_id: str, query: str, limit: int = 5
 ) -> list[Memory]:
     """Search recall-tier memories scoped to a project."""
-    import math
-    from app.core.embeddings import embedding_service
-    from app.core.memory_service import _cosine_similarity, _keyword_score
+    from app.core.memory_service import score_memories
 
     stmt = (
         select(Memory)
@@ -100,19 +98,7 @@ async def _search_project_memories(
     if not memories:
         return []
 
-    query_embedding = await embedding_service.aembed(query)
-
-    scored: list[tuple[float, Memory]] = []
-    for m in memories:
-        if query_embedding and m.embedding:
-            mem_emb = json.loads(m.embedding)
-            sim = _cosine_similarity(query_embedding, mem_emb)
-            score = 0.6 * sim + 0.2 * m.importance_score + 0.2 * m.decay_score
-        else:
-            score = 0.5 * _keyword_score(query, m.content) + 0.3 * m.importance_score + 0.2 * m.decay_score
-        scored.append((score, m))
-
-    scored.sort(key=lambda x: x[0], reverse=True)
+    scored = await score_memories(db, query, list(memories))
     top = [m for score, m in scored[:limit] if score > 0.05]
 
     now = datetime.now(timezone.utc)

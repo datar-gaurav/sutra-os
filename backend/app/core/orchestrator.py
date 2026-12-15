@@ -17,6 +17,7 @@ from app.core.execution_profile import (
     require_local_model,
     tracing_refusal,
 )
+from app.core.priority import priority_gate
 from app.core.agent_manager import agent_manager
 from app.core.callbacks import UsageCallbackHandler
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
@@ -350,9 +351,10 @@ class Orchestrator:
             refusal = tracing_refusal()
             if refusal:
                 return {"output": refusal, "error": True}
-            return await self._route_message_impl(
-                agent_id, message, chat_history, db, purpose_override_id=purpose_override_id,
-            )
+            with priority_gate.turn():
+                return await self._route_message_impl(
+                    agent_id, message, chat_history, db, purpose_override_id=purpose_override_id,
+                )
 
     async def _route_message_impl(
         self,
@@ -636,10 +638,11 @@ class Orchestrator:
             if refusal:
                 yield {"type": "error", "content": refusal}
                 return
-            async for chunk in self._traced_stream(
-                agent_id, message, chat_history, db, purpose_override_id,
-            ):
-                yield chunk
+            with priority_gate.turn():
+                async for chunk in self._traced_stream(
+                    agent_id, message, chat_history, db, purpose_override_id,
+                ):
+                    yield chunk
 
     async def _traced_stream(
         self,
@@ -993,7 +996,10 @@ class Orchestrator:
             )
 
         history: list = []
+        summary = ""
         for msg in chat_history or []:
+            if msg["role"] == "system":  # summary of messages outside the window
+                summary = msg["content"]
             if msg["role"] == "user":
                 history.append(HumanMessage(content=msg["content"]))
             elif msg["role"] == "assistant":
@@ -1016,6 +1022,7 @@ class Orchestrator:
             f"Today is {now_pacific.strftime('%A, %B %d, %Y')} (America/Los_Angeles). "
             "The exact current time and any relevant memories are given in a "
             "[Context] block at the start of the latest user message."
+            + (f"\n\n{summary}" if summary else "")
         ))]
         messages.extend(history)
         context_parts = [time_hint]

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.schemas import ChatRequest, ChatResponse
 from app.composed_agents.runner import run_once as composed_run_once
 from app.core.execution_profile import agent_is_private, profile_scope
+from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
 from app.core.agent_manager import agent_manager
 from app.core.conversation_window import get_windowed_history
 from app.core.orchestrator import orchestrator
@@ -44,7 +45,10 @@ async def _auto_extract_memories(
     project_id: str | None = None,
     conversation_id: str | None = None,
 ):
-    """Background task: extract and persist key facts from a conversation exchange."""
+    """Background task: extract and persist key facts from a conversation exchange.
+
+    Used when memory_extraction_mode is "immediate".
+    """
     try:
         from app.core.memory_service import memory_service
         async with async_session_factory() as db:
@@ -243,6 +247,7 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     )
     db.add(user_msg)
     await db.flush()
+    await save_explicit_fact(db, agent, payload.message)
 
     # Load chat history (windowed — summary + recent messages for long conversations)
     with profile_scope(agent_is_private(agent)):
@@ -277,9 +282,10 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     await db.flush()
     await db.refresh(assistant_msg)
 
-    # Fire-and-forget: auto-extract memories from this exchange
-    asyncio.create_task(
-        _auto_extract_memories(
+    if not result.get("error") and await after_turn(
+        db, agent, payload.message, result["output"], conversation.id, active_project_id
+    ):
+        extract_now(_auto_extract_memories(
             agent_id=payload.agent_id,
             user_message=payload.message,
             assistant_response=result["output"],
@@ -287,8 +293,7 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
             llm_model=agent.llm_model,
             project_id=active_project_id,
             conversation_id=conversation.id,
-        )
-    )
+        ))
 
     return ChatResponse(
         conversation_id=conversation.id,
@@ -349,6 +354,7 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     )
     db.add(user_msg)
     await db.flush()
+    await save_explicit_fact(db, agent, payload.message)
 
     # Load chat history (windowed — summary + recent messages for long conversations)
     with profile_scope(agent_is_private(agent)):
@@ -393,6 +399,7 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
             yield f"data: {json.dumps(chunk)}\n\n"
 
         # Save assistant message with a fresh session
+        extract_immediately = False
         try:
             async with async_session_factory() as save_db:
                 assistant_msg = Message(
@@ -402,6 +409,9 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
                     tool_calls={"steps": intermediate_steps} if intermediate_steps else None,
                 )
                 save_db.add(assistant_msg)
+                extract_immediately = await after_turn(
+                    save_db, agent, payload.message, full_response, conversation_id, active_project_id
+                )
                 await save_db.commit()
         except Exception as e:
             import logging
@@ -409,9 +419,8 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
 
         yield f"data: {json.dumps({'type': 'complete', 'content': full_response})}\n\n"
 
-        # Fire-and-forget: auto-extract memories
-        asyncio.create_task(
-            _auto_extract_memories(
+        if extract_immediately:
+            extract_now(_auto_extract_memories(
                 agent_id=agent_id,
                 user_message=payload.message,
                 assistant_response=full_response,
@@ -419,8 +428,7 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
                 llm_model=agent.llm_model,
                 project_id=active_project_id,
                 conversation_id=conversation_id,
-            )
-        )
+            ))
 
     return StreamingResponse(
         event_generator(),

@@ -14,6 +14,11 @@ logger = logging.getLogger(__name__)
 # Each entry: (description, SQL)
 # Uses PostgreSQL "ADD COLUMN IF NOT EXISTS" (supported in PG 9.6+).
 MIGRATIONS: list[tuple[str, str]] = [
+    # ── S1: which model embedded a chunk ─────────────────────────────────────
+    (
+        "document_chunks.embedding_model",
+        "ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS embedding_model VARCHAR(100)",
+    ),
     # ── S1: execution profiles ───────────────────────────────────────────────
     (
         "agents.execution_profile",
@@ -395,7 +400,10 @@ async def run_migrations(db: AsyncSession) -> tuple[int, int]:
     failed = 0
     for desc, sql in MIGRATIONS:
         try:
-            await db.execute(text(sql))
+            # A savepoint each: in one shared transaction, a single failure
+            # makes Postgres reject the rest and roll back those before it.
+            async with db.begin_nested():
+                await db.execute(text(sql))
             succeeded += 1
         except Exception as e:
             # Column might already exist, table might not exist yet, etc.

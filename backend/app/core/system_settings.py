@@ -104,6 +104,20 @@ SETTINGS_SCHEMA: dict[str, dict] = {
     },
 
     # ── Memory ──────────────────────────────────────────────────────────────
+    "memory_extraction_mode": {
+        "type": "str", "group": "Memory", "label": "Memory Extraction",
+        "description": "'deferred' (when idle), 'immediate' (after every reply) or 'off'",
+    },
+    "background_idle_seconds": {
+        "type": "int", "group": "Memory", "label": "Idle Time Before Background Work (s)",
+        "description": "Quiet time before memory extraction uses the model",
+        "min": 0, "max": 3600,
+    },
+    "background_max_defer_minutes": {
+        "type": "int", "group": "Memory", "label": "Max Deferral Under Memory Pressure (min)",
+        "description": "Background model work waits at most this long while memory is tight",
+        "min": 0, "max": 1440,
+    },
     "memory_decay_half_life_days": {
         "type": "int", "group": "Memory", "label": "Decay Half-Life (days)",
         "description": "Memory importance halves every N days without access",
@@ -135,6 +149,20 @@ SETTINGS_SCHEMA: dict[str, dict] = {
     },
 
     # ── Embeddings ──────────────────────────────────────────────────────────
+    "embedding_provider": {
+        "type": "str", "group": "Embeddings", "label": "Embedding Provider",
+        "description": "'auto' (OpenAI or Ollama), 'local' (local embedding server) or 'none'",
+    },
+    "embedding_query_timeout_ms": {
+        "type": "int", "group": "Embeddings", "label": "Query Timeout (ms)",
+        "description": "How long a turn waits for a local query embedding before using keywords",
+        "min": 10, "max": 10000,
+    },
+    "embedding_idle_seconds": {
+        "type": "int", "group": "Embeddings", "label": "Idle Time Before Embedding (s)",
+        "description": "Quiet time before new memories are embedded locally",
+        "min": 0, "max": 3600,
+    },
     "embedding_batch_size": {
         "type": "int", "group": "Embeddings", "label": "Batch Size",
         "description": "Number of embeddings to process in one API call",

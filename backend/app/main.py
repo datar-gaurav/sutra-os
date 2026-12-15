@@ -831,10 +831,28 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Telegram bot not started: {e}")
 
+    # Start the background job queue (memory extraction, local embeddings)
+    try:
+        from app.core.job_runner import job_runner
+        from app.core.memory_extraction import queue_missing_embeddings
+        from app.db.session import async_session_factory
+        async with async_session_factory() as db:
+            await queue_missing_embeddings(db)
+        await job_runner.start()
+        logger.info("✅ Background job runner started.")
+    except Exception as e:
+        logger.warning(f"Background job runner not started: {e}")
+
     yield
 
     # Shutdown
     logger.info("🛑 Shutting down Sutra...")
+
+    try:
+        from app.core.job_runner import job_runner
+        await job_runner.stop()
+    except Exception as e:
+        logger.warning(f"Background job runner did not stop cleanly: {e}")
 
     # Stop watchdog
     try:

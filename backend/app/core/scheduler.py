@@ -7,6 +7,7 @@ import httpx
 import pytz
 from sqlalchemy import select
 from app.core.execution_profile import agents_are_private, profile_scope
+from app.core.priority import background_task
 from app.db.session import async_session_factory
 from app.models.batch_job import BatchJob, BatchJobRun
 from app.models.workflow import Workflow
@@ -15,6 +16,7 @@ from app.models.trigger import AgentTrigger, TriggerType
 
 scheduler = AsyncIOScheduler()
 
+@background_task
 async def execute_workflow(workflow_id: str, initial_input: str = ""):
     print(f"Executing workflow {workflow_id}")
     async with async_session_factory() as db:
@@ -71,6 +73,7 @@ async def sync_workflows():
             )
         print(f"Synced {len(workflows)} active workflows to scheduler.")
 
+@background_task
 async def execute_job(job_id: str):
     """Execute a scheduled Job."""
     print(f"Executing job {job_id}")
@@ -278,6 +281,7 @@ async def _send_job_telegram(chat_id: str, job_name: str, output: str):
         logging.warning(f"[Jobs] Failed to send notification telegram for job '{job_name}': {e}")
 
 
+@background_task
 async def _execute_job_core(job_id: str) -> dict:
     """Execute a job's core logic and return result dict. Does NOT update the Job model."""
     async with async_session_factory() as db:
@@ -327,6 +331,7 @@ async def _execute_job_core(job_id: str) -> dict:
         return {"status": "failed", "error": str(e)}
 
 
+@background_task
 async def execute_batch_job(batch_job_id: str):
     """Execute a BatchJob: run all member jobs in parallel or sequential mode."""
     print(f"Executing batch job {batch_job_id}")
@@ -490,6 +495,7 @@ async def sync_jobs():
                 
         print(f"Synced {len(jobs)} active jobs to scheduler.")
 
+@background_task
 async def execute_trigger(trigger_id: str):
     """Execute a scheduled trigger."""
     from app.core.goal_engine import fire_trigger
@@ -700,6 +706,7 @@ async def _send_expiry_notification(req):
         print(f"[Scheduler] Expiry notification failed: {e}")
 
 
+@background_task
 async def run_scheduled_checkins():
     """Daily job: run check-ins for every agent that has at least one active goal."""
     from app.models.goal import AgentGoal, GoalStatus
@@ -725,6 +732,7 @@ async def run_scheduled_checkins():
             print(f"[Scheduler] Check-in failed for agent {agent_id}: {e}")
 
 
+@background_task
 async def run_memory_maintenance():
     """Daily job: update decay scores and consolidate old recall memories into archival."""
     try:
@@ -742,6 +750,7 @@ async def run_memory_maintenance():
         print(f"[Scheduler] Memory maintenance failed: {e}")
 
 
+@background_task
 async def run_evolve_daily_analysis():
     """Scheduled job: run Evolve daily analysis."""
     try:
@@ -912,6 +921,7 @@ async def run_forge_queue():
     print("[Scheduler] Forge queue runner completed.")
 
 
+@background_task
 async def run_project_compaction():
     """Nightly job: compact all active project memories."""
     try:

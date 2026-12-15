@@ -32,6 +32,8 @@ from .evolve import EvolveSuggestion, EvolveRun
 from .alert_record import AlertRule, AlertRecord
 from .job import Job
 from .memory import Memory
+from .memory_embedding import MemoryEmbedding
+from .background_job import BackgroundJob
 from .project import Project
 from .project_decision import ProjectDecision
 from .project_file import ProjectFile
