@@ -230,6 +230,36 @@ async def test_crash_around_an_action_never_repeats_it(env, mode, acted):
     assert len(env.server.requests) == 1
 
 
+@pytest.mark.parametrize("layer", ["classifier", "start_over", "tool_call"])
+async def test_no_retry_path_repeats_an_interrupted_action(env, layer):
+    """A tool id containing "413" once made the stop look like "payload too large", and the turn started over."""
+    from app.core import orchestrator as orch
+    from app.core.runs import turn
+
+    env.mp.setattr(turn.OutcomeUnknown, "__str__", lambda self: "'mcp_0bd413a4_send_note' was interrupted")
+    if layer != "classifier":  # each guard has to hold without the ones before it
+
+        async def yes(*_):
+            return True
+
+        env.mp.setattr(orch, "_is_too_large", lambda e: True)
+        env.mp.setattr(turn.DurableTurn, "may_start_over", yes)
+    if layer == "tool_call":
+        def start_over(self, **extra):
+            self.problem = None  # as if the stop had been forgotten altogether
+            self._thread = self.lease.run_id + "/again"
+            return self.config(**extra)
+
+        env.mp.setattr(turn.DurableTurn, "start_over", start_over)
+    run = await new()
+    again = [say("I'll send it. "), call("send_note", {"text": "x, again"})]
+    await crash(env, "during_send", [[say("I'll send it. "), call("send_note", {"text": "x"})], again, [say("Done")]], run)
+    row = await until(run, "outcome_unknown")
+    assert done(env) == ["send_note:x"]
+    assert [e.status for e in await effects(env, run)] == ["unknown"]
+    assert row.result.count("Done") == 0
+
+
 async def test_crash_after_the_result_is_recorded_replays_it(env):
     run = await new()
     await crash(env, "after_record", [[say("Working. "), call("send_note", {"text": "x"})], [say("ok")]], run)

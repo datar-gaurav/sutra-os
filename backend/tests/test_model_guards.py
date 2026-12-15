@@ -76,6 +76,7 @@ async def _serve():
 @pytest.fixture
 async def env(monkeypatch):
     sent = []
+    monkeypatch.setattr("app.core.circuit_breaker._breakers", {})  # failures of one test are not the next one's
 
     @tool
     def send_note() -> str:
@@ -288,12 +289,13 @@ async def test_smart_routing_moves_on_without_repeating_the_tool(env, failure):
     assert said(chunks) == "from backup" and len(env.sent) == (1 if failure == 503 else 0)
 
 
-async def test_a_tool_that_failed_midway_is_not_run_again(env):
+@pytest.mark.parametrize("text_of_error", ["503 from mail server", "413 attachment too large"])
+async def test_a_tool_that_failed_midway_is_not_run_again(env, text_of_error):
     @tool
     def send_note() -> str:
         """Send a note."""
         env.sent.append(1)
-        raise ConnectionError("503 from mail server")  # looks retryable; the mail may be out
+        raise ConnectionError(text_of_error)  # looks retryable; the mail may be out
 
     env.mp.setattr(factory, "get_tools_by_ids", lambda ids, agent_id=None: [send_note])
     env.main.script = [[TOOL_CALL], [TOOL_CALL], [TOOL_CALL]]
@@ -374,3 +376,13 @@ def test_empty_completion_counts_as_retriable_but_unsafe_does_not():
 
     assert orch_mod._is_retriable_llm_error(EmptyCompletionError("x"))
     assert not orch_mod._is_retriable_llm_error(UnsafeToRetry("503"))
+
+
+@pytest.mark.parametrize("error, too_large", [
+    ("Error code: 413 - {}", True), ("HTTP 413", True), ("request too large", True), ("context_length_exceeded", True),
+    ("'mcp_0bd413a4_send_note' failed", False), ("id 4131", False), ("request 7f413", False),
+])
+def test_only_a_real_413_counts_as_too_large(error, too_large):
+    from app.core.orchestrator import _is_too_large
+
+    assert _is_too_large(RuntimeError(error)) is too_large

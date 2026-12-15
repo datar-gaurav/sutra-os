@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -96,6 +97,14 @@ def _is_retriable_llm_error(error: Exception) -> bool:
         return True
     error_str = str(error).lower()
     return any(p in error_str for p in _RETRIABLE_PATTERNS)
+
+
+def _is_too_large(error: Exception) -> bool:
+    """Whether the model refused the prompt for its length."""
+    if isinstance(error, UnsafeToRetry):
+        return False
+    # A whole number only: the random id in a tool's name can contain "413".
+    return bool(re.search(r"(?<![0-9a-z])413(?![0-9a-z])|too large|context_length", str(error).lower()))
 
 
 def _get_llm_retry() -> RetryConfig:
@@ -647,9 +656,7 @@ class Orchestrator:
                     continue
 
                 # Catch 413 / context-too-large and retry with aggressively trimmed context
-                if not tools_done and (
-                    "413" in error_str or "too large" in error_str or "context_length" in error_str
-                ):
+                if not tools_done and _is_too_large(e) and await run.may_start_over(executor):
                     logger.warning(f"Payload too large for agent {agent_id}, retrying with emergency trim")
                     try:
                         trimmed = emergency_trim(messages)
@@ -986,9 +993,7 @@ class Orchestrator:
                     continue
 
                 # Catch 413 / context-too-large and retry with aggressively trimmed context
-                if not tools_done and (
-                    "413" in error_str or "too large" in error_str or "context_length" in error_str
-                ):
+                if not tools_done and _is_too_large(e) and await run.may_start_over(executor):
                     logger.warning(f"Payload too large for agent {agent_id} (stream), retrying with emergency trim")
                     try:
                         trimmed = emergency_trim(messages)
