@@ -1,0 +1,27 @@
+"""Which tools may be run again after a crash.
+
+Everything not listed counts as having effects. MCP servers can label their own
+tools read-only, but a wrong label would repeat an action, so those labels are
+ignored; name the tool in RUNS_READ_ONLY_TOOLS instead.
+
+read_emails is left out on purpose: fetching marks mail as read, so a repeat that
+asks for unread mail would miss it.
+"""
+
+READ_ONLY = frozenset({
+    "read_file", "list_directory", "search_files", "get_system_info", "list_processes", "get_clipboard",
+    "search_memory", "search_knowledge_base", "read_skill_file", "list_playbooks", "load_playbook",
+    "list_tasks", "get_task", "get_my_goals", "list_agent_templates", "list_workflows", "get_workflow_details",
+    "list_my_triggers", "fleet_list_jobs", "evolve_get_platform_stats", "evolve_get_error_patterns",
+    "evolve_get_system_errors", "notion_search", "notion_get_page", "notion_query_database",
+    "linear_list_issues", "jira_search_issues", "slack_list_channels", "gitlab_list_issues",
+    "github_list_issues", "github_get_file", "github_search_code", "gdrive_search_files", "gdrive_read_file",
+    "gdrive_list_folder", "gcal_list_events",
+})
+
+
+def is_read_only(tool: str) -> bool:
+    from app.core.system_settings import sys_settings
+
+    extra = {t.strip() for t in str(sys_settings.get("runs_read_only_tools") or "").split(",") if t.strip()}
+    return tool in READ_ONLY or tool in extra

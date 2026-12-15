@@ -23,7 +23,7 @@ from typing import Any
 from langchain_core.messages import SystemMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import BaseTool
-from langgraph.prebuilt import create_react_agent
+from langgraph.prebuilt import ToolNode, create_react_agent
 
 from app.core.execution_profile import (
     agent_is_private,
@@ -186,6 +186,7 @@ def build_executor_for_turn(
     llm_override: Any | None = None,
     provider_override: str | None = None,
     checkpointer: Any | None = None,
+    tool_hook: Any | None = None,
 ):
     """Compose a fresh per-turn React graph with the selected skill overlay.
 
@@ -199,6 +200,7 @@ def build_executor_for_turn(
         provider_override: Provider name for the override LLM — used to check
             tool-calling support and pick the trimming context limit.
         checkpointer: Keeps this turn's messages, so a retry needn't repeat tools.
+        tool_hook: Wraps every tool call (LangGraph's awrap_tool_call), for durable runs.
 
     Returns:
         A LangGraph React agent (or a simple chain for non-tool-calling providers).
@@ -251,7 +253,7 @@ def build_executor_for_turn(
 
     return create_react_agent(
         model=llm,
-        tools=tools if tools else [],
+        tools=ToolNode(tools, awrap_tool_call=tool_hook) if tools and tool_hook else tools,
         prompt=trimming_prompt,
         checkpointer=checkpointer,
     )

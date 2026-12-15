@@ -39,6 +39,7 @@ from app.api.routes import job_discovery as job_discovery_routes
 from app.api.routes import voice as voice_routes
 from app.api.routes import composed_agents as composed_agents_routes
 from app.api.routes import smart_organizer as smart_organizer_routes
+from app.api.routes import runs as runs_routes
 from app.api.websocket import websocket_endpoint
 from app.config import settings
 from app.core.logging_config import configure_logging
@@ -52,6 +53,7 @@ from app.models.base import Base
 import app.models.audit   # ensure AuditLog table is registered  # noqa: F401
 import app.models.job  # ensure Job table is registered with Base.metadata  # noqa: F401
 import app.models.mcp_server  # ensure MCPServer table is registered  # noqa: F401
+import app.models.agent_run  # ensure durable run tables are registered  # noqa: F401
 import app.models.trace   # ensure ExecutionTrace table is registered  # noqa: F401
 import app.models.user  # ensure User table is registered  # noqa: F401
 import app.models.memory  # ensure Memory table is registered  # noqa: F401
@@ -844,10 +846,21 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Background job runner not started: {e}")
 
+    if settings.runs_api_enabled:
+        from app.core.runs.executor import run_executor
+        await run_executor.start()
+        logger.info("✅ Durable run executor started.")
+
     yield
 
     # Shutdown
     logger.info("🛑 Shutting down Sutra...")
+
+    try:
+        from app.core.runs.executor import run_executor
+        await run_executor.stop()  # unfinished runs go back to the queue
+    except Exception as e:
+        logger.warning(f"Run executor did not stop cleanly: {e}")
 
     try:
         from app.core.job_runner import job_runner
@@ -955,6 +968,7 @@ app.include_router(agents.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(llms.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(tools.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(chat.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(runs_routes.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(workflows.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(jobs.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(batch_jobs_routes.router, prefix="/api", dependencies=_auth_dep)

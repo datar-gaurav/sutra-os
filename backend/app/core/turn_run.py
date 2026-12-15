@@ -22,6 +22,8 @@ class UnsafeToRetry(RuntimeError):
 
 
 class TurnRun:
+    tool_call = None  # wraps each tool call; see app/core/runs/turn.py
+
     def __init__(self):
         self.saver = InMemorySaver()
         self._config = {"configurable": {"thread_id": uuid.uuid4().hex}}
@@ -34,6 +36,10 @@ class TurnRun:
         """Config for a run that shares nothing with the earlier attempts."""
         self._config = {"configurable": {"thread_id": uuid.uuid4().hex}}
         return self.config(**extra)
+
+    async def starting_messages(self, messages: list[BaseMessage]) -> list[BaseMessage]:
+        """The turn's messages up to the user's question; a continued run returns its saved ones."""
+        return messages
 
     async def next_input(self, executor: Any, messages: list[BaseMessage]) -> dict | None:
         """What to invoke ``executor`` with: the messages, or None to continue."""

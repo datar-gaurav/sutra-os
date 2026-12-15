@@ -103,6 +103,21 @@ def profile_scope(private: bool, agent_config: dict[str, Any] | None = None):
                 pass
 
 
+def held_capabilities(agent_config: dict[str, Any]) -> list[str]:
+    return sorted(c for c in CAPABILITIES if capability_granted(agent_config, c))
+
+
+@contextmanager
+def capability_limit(capabilities: list[str]):
+    """Limit a block to these capabilities, on top of any limit already set."""
+    current = _ceiling.get()
+    token = _ceiling.set(frozenset(capabilities) if current is None else current & frozenset(capabilities))
+    try:
+        yield
+    finally:
+        _ceiling.reset(token)
+
+
 async def agents_are_private(db: Any, agent_ids: Any = None) -> bool:
     """True if any of these agents is private; with no ids, if any agent is.
 

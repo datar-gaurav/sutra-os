@@ -256,6 +256,7 @@ class Orchestrator:
         purpose_override_id: str | None = None,
         loaded_skills: list | None = None,
         checkpointer: Any | None = None,
+        tool_hook: Any | None = None,
     ) -> tuple[Any, str | None, str | None, int]:
         """Resolve executor for this turn — wraps the agent's shell with the
         skill overlay routed for this message.
@@ -307,6 +308,7 @@ class Orchestrator:
                 llm_override=llm,
                 provider_override=provider,
                 checkpointer=checkpointer,
+                tool_hook=tool_hook,
             )
             return executor, provider, model, refresh_hours
 
@@ -315,7 +317,9 @@ class Orchestrator:
             # Covers an agent whose endpoint was moved off this machine, or whose
             # profile was tightened, after its model client was built.
             require_local_model(info.get("llm_provider", ""), info.get("llm_model", ""))
-        executor = build_executor_for_turn(shell, loaded_skills=loaded_skills, checkpointer=checkpointer)
+        executor = build_executor_for_turn(
+            shell, loaded_skills=loaded_skills, checkpointer=checkpointer, tool_hook=tool_hook,
+        )
         return executor, None, None, 24
 
     async def _route_skills(
@@ -682,8 +686,12 @@ class Orchestrator:
         chat_history: list[dict] | None = None,
         db: AsyncSession | None = None,
         purpose_override_id: str | None = None,
+        turn: TurnRun | None = None,
     ):
-        """Stream a response from an agent, yielding chunks."""
+        """Stream a response from an agent, yielding chunks.
+
+        ``turn`` carries the state of a durable run (app/core/runs).
+        """
         info = agent_manager.get_info(agent_id) or {}
         with profile_scope(agent_is_private(info), info):
             refusal = tracing_refusal()
@@ -692,7 +700,7 @@ class Orchestrator:
                 return
             with priority_gate.turn():
                 async for chunk in self._traced_stream(
-                    agent_id, message, chat_history, db, purpose_override_id,
+                    agent_id, message, chat_history, db, purpose_override_id, turn,
                 ):
                     yield chunk
 
@@ -703,6 +711,7 @@ class Orchestrator:
         chat_history: list[dict] | None,
         db: AsyncSession | None,
         purpose_override_id: str | None,
+        turn: TurnRun | None = None,
     ):
         with span(
             "orchestrator.chat_turn",
@@ -713,7 +722,7 @@ class Orchestrator:
             log_text("user_message.txt", message)
             async for chunk in self._stream_message_impl(
                 agent_id, message, chat_history, db, root_span,
-                purpose_override_id=purpose_override_id,
+                purpose_override_id=purpose_override_id, turn=turn,
             ):
                 yield chunk
 
@@ -725,6 +734,7 @@ class Orchestrator:
         db: AsyncSession | None = None,
         root_span: Any = None,
         purpose_override_id: str | None = None,
+        turn: TurnRun | None = None,
     ):
         """Inner streaming logic. Wrapped by ``stream_message`` for tracing."""
         info = agent_manager.get_info(agent_id)
@@ -749,6 +759,8 @@ class Orchestrator:
 
         # Pre-request token guard
         messages, estimated_input_tokens = self._guard_token_limit(messages, agent_id)
+        run = turn or TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
+        messages = await run.starting_messages(messages)
 
         # Resolve executor (smart routing or legacy) with automatic fallback
         routed_provider = None
@@ -757,7 +769,6 @@ class Orchestrator:
         excluded_models: set[tuple[str, str]] = set()
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
-        run = TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
         tool_calls: list[dict] = []
 
         for attempt in range(max_fallback_attempts):
@@ -769,6 +780,7 @@ class Orchestrator:
                         purpose_override_id=purpose_override_id,
                         loaded_skills=loaded_skills,
                         checkpointer=run.saver,
+                        tool_hook=run.tool_call,
                     )
                 )
             except RuntimeError as e:
