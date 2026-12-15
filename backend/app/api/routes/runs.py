@@ -9,7 +9,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import ChatRequest
@@ -32,6 +32,9 @@ _POLL_SECONDS = 0.5  # notices another process's events
 
 
 class RunRequest(ChatRequest):
+    # A field this version doesn't know may be a restriction, so it is refused, not ignored.
+    model_config = ConfigDict(extra="forbid")
+
     background: bool = False  # waits for interactive turns
     deadline_seconds: int | None = Field(default=None, ge=1, le=86400)
 

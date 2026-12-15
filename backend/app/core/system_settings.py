@@ -93,6 +93,11 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "min": 1, "max": 10,
     },
 
+    "read_only_tools": {
+        "type": "str", "group": "Tools", "label": "Extra Read-Only Tools",
+        "description": "Comma-separated tool ids that only read, such as MCP tools",
+    },
+
     # ── Durable runs ────────────────────────────────────────────────────────
     "runs_lease_seconds": {
         "type": "int", "group": "Durable Runs", "label": "Executor Lease (s)",
@@ -113,10 +118,6 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "type": "int", "group": "Durable Runs", "label": "Cancel Grace (s)",
         "description": "How long a cancel waits for an action under way, so its result is known",
         "min": 0, "max": 300,
-    },
-    "runs_read_only_tools": {
-        "type": "str", "group": "Durable Runs", "label": "Extra Read-Only Tools",
-        "description": "Comma-separated tool ids that only read, so they may run again after a crash",
     },
     "runs_content_retention_days": {
         "type": "float", "group": "Durable Runs", "label": "Keep Private Content (days)",

@@ -49,7 +49,7 @@ Every executor write checks a lease number that goes up with each takeover, so a
 
 Permissions are checked again on recovery: the stricter of then and now applies, a private run stays private, and a run stops if its user is inactive or its agent lost access to memories it had already read.
 
-Unlisted tools count as having effects (`tools.py`). Add your own read-only ones with `RUNS_READ_ONLY_TOOLS`. Work that another agent does through `ask_agent` is covered as one action. Agents that run as a command-line program (Claude Code, Codex) and composed agents are refused.
+Unlisted tools count as having effects (`app/core/read_only_tools.py`). Add your own read-only ones with `READ_ONLY_TOOLS`. Work that another agent does through `ask_agent` is covered as one action. Agents that run as a command-line program (Claude Code, Codex) and composed agents are refused.
 
 ## What is kept
 

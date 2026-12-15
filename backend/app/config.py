@@ -234,13 +234,15 @@ class Settings(BaseSettings):
     summary_llm_model: str = "llama-3.1-8b-instant"
     summary_cache_ttl: int = 3600         # 1 hour
 
+    # More tools that only read (see app/core/read_only_tools.py), comma-separated.
+    read_only_tools: str = ""
+
     # ── Durable runs (S2B, app/core/runs) ──────────────────────────────────
     runs_api_enabled: bool = False          # /api/runs; chat is the same either way
     runs_lease_seconds: int = 30            # a crashed executor's runs continue after this
     runs_max_concurrent: int = 4            # of which at most one background run
     runs_deadline_seconds: int = 900        # default time limit of a run
     runs_cancel_grace_seconds: int = 10     # for an action under way to finish before it is cut off
-    runs_read_only_tools: str = ""          # more tools that are safe to repeat, comma-separated
     runs_content_retention_days: float = 7  # message text, tool arguments and results
     runs_event_retention_days: float = 30   # everything else; unresolved actions are always kept
 

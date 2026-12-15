@@ -1,8 +1,9 @@
-"""Which tools may be run again after a crash.
+"""Which tools only read.
 
+Used to decide what voice turns may call and what may run again after a crash.
 Everything not listed counts as having effects. MCP servers can label their own
-tools read-only, but a wrong label would repeat an action, so those labels are
-ignored; name the tool in RUNS_READ_ONLY_TOOLS instead.
+tools read-only, but a wrong label would let an action through, so those labels
+are ignored; name the tool in READ_ONLY_TOOLS instead.
 
 read_emails is left out on purpose: fetching marks mail as read, so a repeat that
 asks for unread mail would miss it.
@@ -23,5 +24,5 @@ READ_ONLY = frozenset({
 def is_read_only(tool: str) -> bool:
     from app.core.system_settings import sys_settings
 
-    extra = {t.strip() for t in str(sys_settings.get("runs_read_only_tools") or "").split(",") if t.strip()}
+    extra = {t.strip() for t in str(sys_settings.get("read_only_tools") or "").split(",") if t.strip()}
     return tool in READ_ONLY or tool in extra

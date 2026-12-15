@@ -18,9 +18,9 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from sqlalchemy import select
 
+from app.core.read_only_tools import is_read_only
 from app.core.runs import store
 from app.core.runs.checkpoints import RunSaver
-from app.core.runs.tools import is_read_only
 from app.core.turn_run import TurnRun, UnsafeToRetry, reply_text
 from app.models.agent_run import RunEffect
 

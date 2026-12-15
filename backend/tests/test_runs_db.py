@@ -649,6 +649,7 @@ async def test_http_create_repeat_and_mismatch(env, http):
     assert (again.status_code, again.json()["id"]) == (200, first.json()["id"])
     assert (await start(http, "key-http-1", message="other")).status_code == 422
     assert (await http.client.post("/", json={"agent_id": rs.AGENT, "message": "hi"})).status_code == 422  # no key
+    assert (await start(http, "key-http-x", unknown_limit=[])).status_code == 422
     await until(SimpleNamespace(id=first.json()["id"], user_id=rs.USER), "succeeded")
     await agent_manager.stop_agent(rs.AGENT)
     assert (await start(http, "key-http-1")).json()["status"] == "succeeded"  # a late retry still gets its answer

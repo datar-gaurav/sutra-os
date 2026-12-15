@@ -7,7 +7,6 @@ have acted is never repeated.
 
   store.py        leases, fenced writes, numbered events, API operations, retention
   checkpoints.py  LangGraph checkpoint saver over the run tables
-  tools.py        which tools are safe to repeat
   turn.py         one run's tool record and retry rules (extends TurnRun)
   executor.py     claims runs and drives the orchestrator
 
