@@ -8,9 +8,12 @@ from uuid import UUID
 from langchain_core.callbacks.base import AsyncCallbackHandler
 from langchain_core.messages import BaseMessage
 from langchain_core.outputs import ChatResult, LLMResult
-from sqlalchemy import select, update
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.execution_profile import model_is_local
+from app.core.priority import is_background, priority_gate
 from app.db.session import async_session_factory
 from app.models.usage import ModelUsage, ModelLimit
 from app.config import settings
@@ -68,6 +71,10 @@ class UsageCallbackHandler(AsyncCallbackHandler):
             logger.debug(f"Missing tracking tags in tags: {tags}")
             return
 
+        # Background agent runs yield a local model to the user between calls.
+        if is_background() and model_is_local(provider, model):
+            await priority_gate.wait_for_quiet(quiet=3.0, max_wait=300.0)
+
         today = datetime.datetime.now(datetime.timezone.utc).date()
 
         async with async_session_factory() as session:
@@ -106,19 +113,17 @@ class UsageCallbackHandler(AsyncCallbackHandler):
                     f"Daily limit of {model_limit.daily_limit} reached for provider '{provider}' and model '{model}'"
                 )
 
-            # 2. Record Usage (UPSERT)
-            if specific_usage:
-                # Increment existing
-                specific_usage.request_count += 1
-            else:
-                # Create new
-                new_usage = ModelUsage(
-                    provider=provider,
-                    model=model,
-                    usage_date=today,
-                    request_count=1
+            # 2. Record usage atomically: concurrent turns would otherwise lose
+            # counts, or fail on the unique key on a model's first call of a day.
+            stmt = pg_insert(ModelUsage).values(
+                provider=provider, model=model, usage_date=today, request_count=1,
+            )
+            await session.execute(
+                stmt.on_conflict_do_update(
+                    constraint="uq_provider_model_date",
+                    set_={"request_count": ModelUsage.request_count + 1},
                 )
-                session.add(new_usage)
+            )
 
             await session.commit()
             logger.debug(f"Recorded usage for {provider}/{model}. Total for this model today: {total_model_usage_today + 1}")

@@ -57,6 +57,8 @@ class Memory(Base, TimestampMixin):
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     deleted_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
     consolidated_from: Mapped[list | None] = mapped_column(JSON, nullable=True)  # List of memory IDs
+    # Set only by the user. Always in context; maintenance and agents can't change it.
+    is_critical: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     ttl_days: Mapped[int | None] = mapped_column(Integer, nullable=True)  # NULL = never expires
 
     # ── Project-scoped memory (Phase: Project Memory) ─────────────────────────

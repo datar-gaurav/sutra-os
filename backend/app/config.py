@@ -1,5 +1,6 @@
 """Application configuration using Pydantic BaseSettings."""
 
+import os
 import logging
 
 from cryptography.fernet import Fernet
@@ -7,6 +8,10 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
 logger = logging.getLogger(__name__)
+
+
+# Where services running on the Mac are, seen from this process.
+_HOST = "host.docker.internal" if os.path.exists("/.dockerenv") else "127.0.0.1"
 
 
 class Settings(BaseSettings):
@@ -22,8 +27,20 @@ class Settings(BaseSettings):
     # Redis
     redis_url: str = "redis://localhost:6379/0"
 
+    # Execution profile for the whole system: "standard" or "private_local".
+    # private_local applies to every agent and background job; agents can also
+    # opt in one by one.
+    execution_profile: str = "standard"
+    # Hosts besides this machine that private turns may contact (comma-separated).
+    # "mlflow" is the tracing container of the bundled Compose file.
+    private_local_allowed_hosts: str = "mlflow"
+
     # Ollama
     ollama_base_url: str = "http://localhost:11434"
+    # JSON object of per-model options, keyed by Ollama model name (a key without
+    # a tag matches every tag). Supported: num_ctx (int), keep_alive ("30m", -1, …).
+    # Unlisted models keep Ollama's default context and keep_alive "1m".
+    ollama_model_options: str = ""
 
     # LLM API Keys (optional — managed via UI but can be seeded from env)
     openai_api_key: str = ""
@@ -192,27 +209,63 @@ class Settings(BaseSettings):
     watchdog_timeout_multiplier: int = 3
     watchdog_max_restarts: int = 3
 
+    # Model calls to OpenAI-compatible servers: longest wait without any bytes
+    llm_request_timeout_seconds: int = 120
+    # Hidden reasoning, per model and kind of request; see app/core/thinking.py.
+    # Off by default for voice, tool selection and memory extraction.
+    model_thinking: str = ""
+    # Let a user's turn stop a background agent's model call, which is then sent
+    # again. Costs some repeated work; tools are never repeated.
+    background_interrupt_inference: bool = False
+
     # Prompt cache
     prompt_cache_ttl: int = 1800          # seconds (30 min)
     prompt_cache_max_messages: int = 3    # last N messages in cache key
+    # S1.4: "stable" keeps the prompt prefix identical across turns (local
+    # prompt-cache reuse); "legacy" restores the old per-turn system messages.
+    prompt_cache_layout: str = "stable"
 
     # Conversation windowing
     conversation_window_size: int = 20
+    # Older messages leave the window this many at a time, so the prompt prefix
+    # stays cacheable between steps.
+    conversation_window_step: int = 10
     summary_llm_provider: str = "groq"
     summary_llm_model: str = "llama-3.1-8b-instant"
     summary_cache_ttl: int = 3600         # 1 hour
 
     # ── Memory (Phase 5.1) ─────────────────────────────────────────────────
+    # "deferred" queues extraction until the assistant is idle; "immediate" runs
+    # it right after each reply (the old behaviour); "off" disables it.
+    memory_extraction_mode: str = "deferred"
+    background_idle_seconds: int = 60       # quiet time before background model work
+    background_max_defer_minutes: int = 30  # longest wait under memory pressure
     memory_decay_half_life_days: int = 7
     memory_consolidation_age_days: int = 14
     memory_consolidation_decay_threshold: float = 0.1
     memory_archival_delete_days: int = 90
     memory_core_max_tokens: int = 2000
+    # Nightly maintenance. Deleting (including merging old memories into a
+    # summary) happens only if enabled; a dry run changes nothing at all.
+    memory_auto_delete_enabled: bool = False
+    memory_maintenance_dry_run: bool = False
+    memory_search_mode: str = "hybrid"      # "hybrid", "semantic" or "keyword"
+    memory_critical_limit: int = 20         # per agent; all of them are always in context
     memory_maintenance_cron: str = "0 3 * * *"
 
     # Project memory
     project_compaction_cron: str = "30 3 * * *"
     project_files_root: str = "data/projects"
+
+    # Embeddings: "auto" (OpenAI if a key is set, else Ollama), "local" (the
+    # server below) or "none". private_local turns always use the local server.
+    embedding_provider: str = "auto"
+    local_embedding_url: str = "http://127.0.0.1:8083/v1"
+    local_embedding_model: str = "nomic-embed-text-v1.5"
+    local_embedding_query_prefix: str = "search_query: "
+    local_embedding_document_prefix: str = "search_document: "
+    embedding_query_timeout_ms: int = 250   # then fall back to keyword matching
+    embedding_idle_seconds: int = 2         # quiet time before embedding new memories
 
     # Embedding batcher
     embedding_batch_size: int = 20
@@ -242,9 +295,9 @@ class Settings(BaseSettings):
     # ── Voice (STT + TTS) ──────────────────────────────────────────────────
     # Local services run on the host (Metal-accelerated). Backend in Docker
     # reaches them via host.docker.internal; local-dev uses localhost.
-    whisper_local_url: str = "http://host.docker.internal:8081"  # whisper.cpp server
-    kokoro_local_url: str = "http://host.docker.internal:8880"   # kokoro-fastapi (OpenAI-compatible)
-    xtts_local_url: str = "http://host.docker.internal:8020"     # XTTS-v2 server (content pipeline only)
+    whisper_local_url: str = f"http://{_HOST}:8081"  # whisper.cpp server
+    kokoro_local_url: str = f"http://{_HOST}:8880"   # kokoro-fastapi (OpenAI-compatible)
+    xtts_local_url: str = f"http://{_HOST}:8020"     # XTTS-v2 server (content pipeline only)
     # Cloud fallbacks (optional — managed via UI vault, seeded from env)
     elevenlabs_api_key: str = ""
     openai_tts_api_key: str = ""  # if empty, falls back to openai_api_key

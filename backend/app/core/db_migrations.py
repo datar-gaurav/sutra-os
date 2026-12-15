@@ -14,6 +14,25 @@ logger = logging.getLogger(__name__)
 # Each entry: (description, SQL)
 # Uses PostgreSQL "ADD COLUMN IF NOT EXISTS" (supported in PG 9.6+).
 MIGRATIONS: list[tuple[str, str]] = [
+    # ── S1: which model embedded a chunk ─────────────────────────────────────
+    (
+        "document_chunks.embedding_model",
+        "ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS embedding_model VARCHAR(100)",
+    ),
+    # ── S1: execution profiles ───────────────────────────────────────────────
+    (
+        "agents.execution_profile",
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS execution_profile VARCHAR(20) NOT NULL DEFAULT 'standard'",
+    ),
+    (
+        "agents.capabilities",
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS capabilities JSON",
+    ),
+    # ── S1: several endpoints per provider type ─────────────────────────────
+    (
+        "llm_providers.context_window",
+        "ALTER TABLE llm_providers ADD COLUMN IF NOT EXISTS context_window INTEGER",
+    ),
     # ── CodeExecutor: fleet jobs can run on Shakha for Forge ────────────────
     (
         "fleet_jobs.runner",
@@ -55,6 +74,10 @@ MIGRATIONS: list[tuple[str, str]] = [
     (
         "memories.consolidated_from",
         "ALTER TABLE memories ADD COLUMN IF NOT EXISTS consolidated_from JSONB",
+    ),
+    (
+        "memories.is_critical",
+        "ALTER TABLE memories ADD COLUMN IF NOT EXISTS is_critical BOOLEAN NOT NULL DEFAULT FALSE",
     ),
     (
         "memories.ttl_days",
@@ -381,7 +404,10 @@ async def run_migrations(db: AsyncSession) -> tuple[int, int]:
     failed = 0
     for desc, sql in MIGRATIONS:
         try:
-            await db.execute(text(sql))
+            # A savepoint each: in one shared transaction, a single failure
+            # makes Postgres reject the rest and roll back those before it.
+            async with db.begin_nested():
+                await db.execute(text(sql))
             succeeded += 1
         except Exception as e:
             # Column might already exist, table might not exist yet, etc.

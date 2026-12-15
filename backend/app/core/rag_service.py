@@ -8,7 +8,7 @@ import time
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.embeddings import embedding_service
+from app.core.embeddings import embedding_service, same_vector_space
 from app.core.tracing import set_attrs, span
 from app.models.knowledge_base import Document, DocumentChunk, DocumentSourceType, DocumentStatus
 
@@ -133,6 +133,7 @@ async def process_document(db: AsyncSession, document_id: str) -> None:
                 chunk_index=i,
                 content=chunk_text,
                 embedding=json.dumps(embedding) if embedding else None,
+                embedding_model=embedding_service.identity() if embedding else None,
                 token_count=len(chunk_text) // 4,
             ))
 
@@ -181,13 +182,14 @@ async def search(
             set_attrs(s, corpus_size=0, returned=0, latency_ms=int((time.perf_counter() - t0) * 1000))
             return []
 
-        query_embedding = await embedding_service.aembed(query)
+        query_embedding = await embedding_service.aembed(query, kind="query")
+        query_model = embedding_service.identity() if query_embedding else None
         used_embeddings = bool(query_embedding)
 
         scored: list[tuple[float, DocumentChunk]] = []
         for chunk in chunks:
-            if query_embedding and chunk.embedding:
-                chunk_emb = json.loads(chunk.embedding)
+            chunk_emb = json.loads(chunk.embedding) if query_embedding and chunk.embedding else None
+            if chunk_emb and same_vector_space(query_embedding, query_model, chunk_emb, chunk.embedding_model):
                 score = _cosine_similarity(query_embedding, chunk_emb)
             else:
                 score = _keyword_score(query, chunk.content)

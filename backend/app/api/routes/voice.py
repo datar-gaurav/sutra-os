@@ -7,14 +7,18 @@ synthesise/transcribe outside the chat hot-path.
 
 import logging
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.execution_profile import agents_are_private, profile_scope
 from app.core.stt_service import STTError, transcribe
 from app.core.tts_service import TTSError, synthesize
 from app.core.voice_registry import voice_registry
+from app.db.session import get_db
+from app.models.agent import Agent
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +37,20 @@ class SynthesizeRequest(BaseModel):
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
     provider: str | None = None
     format: str = Field(default="mp3", pattern="^(mp3|wav|ogg|flac|opus|pcm)$")
+    agent_id: str | None = None  # applies that agent's execution profile
+
+
+async def _is_private(db: AsyncSession, agent_id: str | None) -> bool:
+    """Whether this speech must stay on the machine.
+
+    If we can't tell whose it is, it must, as soon as any agent is private.
+    """
+    if agent_id and await db.get(Agent, agent_id):
+        return await agents_are_private(db, [agent_id])
+    private = await agents_are_private(db)
+    if private:
+        logger.info("Speech request without a known agent_id: using local services only")
+    return private
 
 
 @router.post("/transcribe", response_model=TranscribeResponse)
@@ -40,6 +58,8 @@ async def transcribe_endpoint(
     file: UploadFile = File(...),
     language: str = Form(default="en"),
     provider: str | None = Form(default=None),
+    agent_id: str | None = Form(default=None),
+    db: AsyncSession = Depends(get_db),
 ):
     """Transcribe an uploaded audio file. Tries the configured STT chain in order."""
     audio = await file.read()
@@ -49,7 +69,8 @@ async def transcribe_endpoint(
         raise HTTPException(status_code=413, detail="audio file too large (>25MB)")
     mime = file.content_type or "audio/ogg"
     try:
-        result = await transcribe(audio, mime=mime, language=language, provider_override=provider)
+        with profile_scope(await _is_private(db, agent_id)):
+            result = await transcribe(audio, mime=mime, language=language, provider_override=provider)
     except STTError as e:
         logger.error("transcribe failed: %s", e)
         raise HTTPException(status_code=502, detail=f"transcription failed: {e}")
@@ -57,16 +78,17 @@ async def transcribe_endpoint(
 
 
 @router.post("/synthesize")
-async def synthesize_endpoint(req: SynthesizeRequest):
+async def synthesize_endpoint(req: SynthesizeRequest, db: AsyncSession = Depends(get_db)):
     """Synthesise speech and return raw audio bytes with the appropriate Content-Type."""
     try:
-        result = await synthesize(
-            text=req.text,
-            voice=req.voice,
-            speed=req.speed,
-            provider_override=req.provider,
-            output_format=req.format,
-        )
+        with profile_scope(await _is_private(db, req.agent_id)):
+            result = await synthesize(
+                text=req.text,
+                voice=req.voice,
+                speed=req.speed,
+                provider_override=req.provider,
+                output_format=req.format,
+            )
     except TTSError as e:
         logger.error("synthesize failed: %s", e)
         raise HTTPException(status_code=502, detail=f"synthesis failed: {e}")

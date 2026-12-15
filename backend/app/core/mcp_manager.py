@@ -35,6 +35,7 @@ class MCPManager:
         self._tools: Dict[str, List[Dict[str, Any]]] = {}
         self._locks: Dict[str, asyncio.Lock] = {}
         self._tasks: Dict[str, asyncio.Task] = {}
+        self._servers: Dict[str, SimpleNamespace] = {}
 
     def _get_lock(self, server_id: str) -> asyncio.Lock:
         if server_id not in self._locks:
@@ -57,6 +58,7 @@ class MCPManager:
                 command=server.command, args=server.args, url=server.url,
                 env_vars=server.env_vars, headers=server.headers,
             )
+            self._servers[server.id] = server
             try:
                 if server.transport_type == "stdio":
                     params = StdioServerParameters(
@@ -209,6 +211,12 @@ class MCPManager:
                     "is_dangerous": False
                 })
         return all_tools
+
+    def server_location(self, tool_id: str) -> tuple[Optional[str], Optional[str]]:
+        """(transport, url) of the server behind an MCP tool id; (None, None) if unknown."""
+        short_id = tool_id.split("_", 2)[1] if tool_id.count("_") >= 2 else ""
+        server = next((s for sid, s in self._servers.items() if short_id and sid.startswith(short_id)), None)
+        return (server.transport_type, server.url) if server else (None, None)
 
     def get_langchain_tool(self, tool_id: str) -> Optional[BaseTool]:
         """Wrap a specific MCP tool into a LangChain StructuredTool."""

@@ -146,6 +146,8 @@ class _Run:
 class CliAgentExecutor:
     """Executor-shaped wrapper around one CLI agent turn on the host."""
 
+    acts_outside_graph = True  # it edits files itself, so a turn is never retried
+
     provider = ""
     label = ""
     endpoint = ""

@@ -22,8 +22,11 @@ from sqlalchemy import select
 FORGE_FEEDBACK = 1
 
 from app.config import settings
+from app.core.execution_profile import agent_is_private
+from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
 from app.core.agent_manager import agent_manager
 from app.core.orchestrator import orchestrator
+from app.core.thinking import VOICE, request_kind
 from app.db.session import async_session_factory
 from app.models.conversation import Conversation, Message
 from app.core.conversation_window import get_windowed_history
@@ -163,6 +166,7 @@ async def _route_with_history(
         # Route to agent with history and db (enables memory injection)
         response = await orchestrator.route_message(
             agent_id=agent_id,
+            reply_channel="Telegram",
             message=message,
             chat_history=chat_history,
             db=db,
@@ -184,12 +188,22 @@ async def _route_with_history(
         # Update conversation timestamp
         conversation.updated_at = datetime.now(timezone.utc)
         conv_id = conversation.id
+        extract_immediately = False
+        from app.models.agent import Agent
+
+        agent_row = await db.get(Agent, agent_id)
+        if agent_row and not response.get("error"):
+            await save_explicit_fact(db, agent_row, message)
+            extract_immediately = await after_turn(
+                db, agent_row, message, response["output"], conv_id, project_id
+            )
         await db.commit()
 
-    # Fire-and-forget: auto-extract memories
+    if not extract_immediately:
+        return response
     try:
         info = agent_manager.get_info(agent_id) or {}
-        asyncio.create_task(_auto_extract_memories_bg(
+        extract_now(_auto_extract_memories_bg(
             agent_id=agent_id,
             user_message=message,
             assistant_response=response["output"],
@@ -776,6 +790,14 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
         )
         return
 
+    # Text to a private agent is refused later, but a recording must not even
+    # be transcribed: that can use a cloud service.
+    if agent_is_private(agent_manager.get_info(agent_id) or {}):
+        await update.message.reply_text(
+            "This agent is private to its machine and can't be used through Telegram."
+        )
+        return
+
     # Acknowledge so the user sees activity while we transcribe
     ack = await update.message.reply_text(
         "🎤 Transcribing\\.\\.\\.", parse_mode="MarkdownV2"
@@ -846,9 +868,10 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
     )
     project_id = context.chat_data.get("project_id") if context.chat_data else None
     try:
-        response = await _route_with_history(
-            agent_id, agent_name, transcript, chat_id, project_id=project_id
-        )
+        with request_kind(VOICE):
+            response = await _route_with_history(
+                agent_id, agent_name, transcript, chat_id, project_id=project_id
+            )
         reply_text = response["output"]
     except Exception as e:
         logger.error("Telegram voice route error: %s", e)

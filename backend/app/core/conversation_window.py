@@ -1,8 +1,8 @@
 """Conversation windowing — load only recent messages + a summary of older context."""
 
 import hashlib
-import json
 import logging
+import math
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +14,15 @@ logger = logging.getLogger(__name__)
 def _get_window_size() -> int:
     from app.core.system_settings import sys_settings
     return sys_settings.get("conversation_window_size") or 20
+
+
+def _older_count(total: int, max_recent: int) -> int:
+    """How many messages to summarize: moves in steps, so the window (and its
+    summary) stays the same for several turns and the cached prompt stays valid."""
+    from app.config import settings
+
+    step = max(1, min(settings.conversation_window_step, max_recent - 1))
+    return min(total - 1, math.ceil((total - max_recent) / step) * step)
 
 
 async def get_windowed_history(
@@ -59,7 +68,7 @@ async def get_windowed_history(
         return [{"role": m.role, "content": m.content} for m in messages]
 
     # Load older messages for summarization
-    older_count = effective_total - max_recent
+    older_count = _older_count(effective_total, max_recent)
     older_result = await db.execute(
         select(Message)
         .where(Message.conversation_id == conversation_id)
@@ -77,7 +86,7 @@ async def get_windowed_history(
     all_messages = result.scalars().all()
     if exclude_last:
         all_messages = all_messages[:-1]
-    recent_messages = all_messages[-max_recent:]
+    recent_messages = all_messages[older_count:]
 
     # Try to get a cached summary, otherwise generate one
     summary = await _get_or_create_summary(older_messages)

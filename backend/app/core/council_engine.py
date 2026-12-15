@@ -88,6 +88,19 @@ class CouncilEngine:
     """Runs a council debate end-to-end, yielding SSE-compatible events."""
 
     async def run(self, council_id: str) -> AsyncGenerator[dict, None]:
+        """Run under private_local if any participant is private: they all read the transcript."""
+        from app.core.execution_profile import agents_are_private, profile_scope
+
+        async with async_session_factory() as db:
+            row = await db.get(Council, council_id)
+            private = bool(row) and await agents_are_private(
+                db, [*row.advisor_agent_ids, row.arbitrator_agent_id]
+            )
+        with profile_scope(private):
+            async for event in self._run(council_id):
+                yield event
+
+    async def _run(self, council_id: str) -> AsyncGenerator[dict, None]:
         """Drive a council session.
 
         Event types:

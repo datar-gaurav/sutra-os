@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
+from app.core.execution_profile import PrivacyViolation
 from app.api.routes import agents, auth, chat, llms, memory, system, tools, workflows, jobs, mcp_servers, monitor
 from app.api.routes import approvals, audit, councils, discussions, traces, tasks, roles, teams
 from app.api.routes import goals, triggers, financials
@@ -114,6 +115,10 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Tracing init wrapper failed: {e}")
 
+    # Backstop for the private_local profile: refuse outbound requests
+    from app.core.execution_profile import install_network_guard
+    install_network_guard()
+
     # Create database tables (dev mode — use Alembic migrations in production)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -183,7 +188,11 @@ async def lifespan(app: FastAPI):
         from app.models.llm_provider import LLMProvider
         from sqlalchemy import select as sa_select
         async with async_session_factory() as db:
-            result = await db.execute(sa_select(LLMProvider).where(LLMProvider.is_enabled == True))  # noqa: E712
+            result = await db.execute(
+                sa_select(LLMProvider)
+                .where(LLMProvider.is_enabled == True)  # noqa: E712
+                .order_by(LLMProvider.created_at, LLMProvider.id)
+            )
             for p in result.scalars().all():
                 api_key = ""
                 if p.api_key_encrypted:
@@ -192,11 +201,13 @@ async def lifespan(app: FastAPI):
                     except Exception:
                         pass
                 llm_registry.register_provider(
-                    name=p.provider_type,
+                    name=p.name,
                     provider_type=p.provider_type,
                     api_key=api_key,
                     base_url=p.base_url or "",
                     supports_tool_calling=p.supports_tool_calling,
+                    is_default=p.is_default,
+                    context_window=p.context_window,
                 )
         logger.info("✅ LLM providers loaded into registry.")
     except Exception as e:
@@ -821,10 +832,28 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Telegram bot not started: {e}")
 
+    # Start the background job queue (memory extraction, local embeddings)
+    try:
+        from app.core.job_runner import job_runner
+        from app.core.memory_extraction import queue_missing_embeddings
+        from app.db.session import async_session_factory
+        async with async_session_factory() as db:
+            await queue_missing_embeddings(db)
+        await job_runner.start()
+        logger.info("✅ Background job runner started.")
+    except Exception as e:
+        logger.warning(f"Background job runner not started: {e}")
+
     yield
 
     # Shutdown
     logger.info("🛑 Shutting down Sutra...")
+
+    try:
+        from app.core.job_runner import job_runner
+        await job_runner.stop()
+    except Exception as e:
+        logger.warning(f"Background job runner did not stop cleanly: {e}")
 
     # Stop watchdog
     try:
@@ -869,6 +898,12 @@ app = FastAPI(
 # Attach rate limiter to app state
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(PrivacyViolation)
+async def _privacy_violation_handler(request: Request, exc: PrivacyViolation) -> JSONResponse:
+    """The private_local profile refused the request: a policy answer, not a server error."""
+    return JSONResponse(status_code=403, content={"detail": str(exc)})
 
 
 # ── Global unhandled exception handler ───────────────────────────────────────

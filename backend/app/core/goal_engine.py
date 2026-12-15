@@ -170,6 +170,8 @@ async def run_checkin(agent_id: str) -> AgentCheckIn:
                     "secondary_model": agent.secondary_model,
                     "fallback_provider": agent.fallback_provider,
                     "fallback_model": agent.fallback_model,
+                    "execution_profile": agent.execution_profile,
+                    "capabilities": agent.capabilities,
                 }
                 await agent_manager.start_agent(config)
 
@@ -341,6 +343,8 @@ async def fire_trigger(trigger_id: str, payload: dict | None = None) -> dict:
             "secondary_model": agent.secondary_model,
             "fallback_provider": agent.fallback_provider,
             "fallback_model": agent.fallback_model,
+            "execution_profile": agent.execution_profile,
+            "capabilities": agent.capabilities,
         }
 
     # Phase 2: Run the LLM call (may take minutes) — no DB session held open

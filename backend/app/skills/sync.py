@@ -33,6 +33,8 @@ def _embed_model_id() -> str:
     When this changes (e.g. OpenAI swapped for Ollama), all stored embeddings
     are invalidated and recomputed.
     """
+    if embedding_service.mode() != "auto":
+        return embedding_service.identity() or "none"
     if not embedding_service._initialized:
         embedding_service._init_embedder()
     embedder = embedding_service._embedder

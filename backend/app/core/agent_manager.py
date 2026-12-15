@@ -14,6 +14,7 @@ import asyncio
 import logging
 from typing import Any
 
+from app.core.execution_profile import PrivacyViolation, agent_is_private
 from app.agents.factory import AgentShell, build_agent_shell
 from app.core.watchdog import watchdog
 from sqlalchemy import select
@@ -51,7 +52,9 @@ class AgentManager:
                 logger.info(f"Agent '{agent_config['name']}' started successfully.")
                 watchdog.register(agent_id)
 
-                if (agent_config.get("telegram_enabled") and
+                # The notice leaves this machine, so a private agent sends none.
+                if (not agent_is_private(agent_config) and
+                    agent_config.get("telegram_enabled") and
                     agent_config.get("telegram_chat_id") and
                     agent_config.get("online_notification_enabled")):
                     from app.integrations.telegram_bot import send_telegram_message
@@ -63,7 +66,10 @@ class AgentManager:
                 return {"status": "running", "agent_id": agent_id}
             except Exception as e:
                 logger.error(f"Failed to start agent '{agent_config.get('name')}': {e}")
-                return {"status": "error", "agent_id": agent_id, "error": str(e)}
+                return {
+                    "status": "error", "agent_id": agent_id, "error": str(e),
+                    "refused": isinstance(e, PrivacyViolation),
+                }
 
     async def stop_agent(self, agent_id: str) -> dict:
         async with self._get_lock(agent_id):
@@ -136,6 +142,8 @@ class AgentManager:
                 "secondary_model": agent.secondary_model,
                 "fallback_provider": agent.fallback_provider,
                 "fallback_model": agent.fallback_model,
+                "execution_profile": agent.execution_profile,
+                "capabilities": agent.capabilities,
                 "telegram_enabled": agent.telegram_enabled,
                 "telegram_chat_id": agent.telegram_chat_id,
                 "online_notification_enabled": agent.online_notification_enabled,

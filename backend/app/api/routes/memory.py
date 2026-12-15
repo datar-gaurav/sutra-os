@@ -78,7 +78,36 @@ async def create_memory(
         tier=tier,
         source="user",
     )
-    return memory
+    return await _mark_critical(db, memory, True) if payload.is_critical else memory
+
+
+async def _mark_critical(db: AsyncSession, memory: Memory, critical: bool) -> Memory:
+    try:
+        return await memory_service.set_critical(db, memory, critical)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.patch("/{memory_id}/critical", response_model=MemoryResponse)
+async def set_memory_critical(
+    memory_id: str,
+    critical: bool = Query(..., description="Always in context, and never changed or deleted automatically"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Mark or unmark a memory as critical."""
+    memory = await db.get(Memory, memory_id)
+    if not memory or memory.is_deleted:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return await _mark_critical(db, memory, critical)
+
+
+@router.post("/maintenance")
+async def run_maintenance(
+    dry_run: bool = Query(True, description="Report only; change nothing"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Run memory maintenance now. It deletes only if memory_auto_delete_enabled is on."""
+    return await memory_service.maintain(db, dry_run=dry_run)
 
 
 @router.patch("/{memory_id}/promote", response_model=MemoryResponse)
@@ -99,12 +128,15 @@ async def promote_memory(
 @router.delete("/clear", status_code=200)
 async def clear_memories(
     agent_id: str | None = Query(None, description="Agent ID to clear, or omit for shared memories"),
+    include_critical: bool = Query(False, description="Also delete memories marked critical"),
     db: AsyncSession = Depends(get_db),
 ):
     """Delete all memories for a given agent (or all shared memories if agent_id is None)."""
     stmt = delete(Memory).where(
         Memory.agent_id == agent_id if agent_id else Memory.agent_id.is_(None)
     )
+    if not include_critical:
+        stmt = stmt.where(Memory.is_critical.is_(False))
     result = await db.execute(stmt)
     return {"deleted": result.rowcount}
 

@@ -178,6 +178,8 @@ async def create_agent(
         voice_speed=payload.voice_speed,
         telegram_voice_enabled=payload.telegram_voice_enabled,
         web_voice_enabled=payload.web_voice_enabled,
+        execution_profile=payload.execution_profile,
+        capabilities=payload.capabilities,
     )
     db.add(agent)
     await db.flush()
@@ -205,8 +207,15 @@ async def update_agent(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     update_data = payload.model_dump(exclude_unset=True)
+    if update_data.get("execution_profile", "") is None:
+        del update_data["execution_profile"]  # null means "leave unchanged"
     for field, value in update_data.items():
         setattr(agent, field, value)
+    # Privacy changes apply to a running agent at once, not at its next restart.
+    running = agent_manager.get_info(agent_id)
+    if running is not None:
+        running["execution_profile"] = agent.execution_profile
+        running["capabilities"] = agent.capabilities
 
     await db.flush()
     await db.refresh(agent)
@@ -280,6 +289,8 @@ async def start_agent(
         "secondary_model": agent.secondary_model,
         "fallback_provider": agent.fallback_provider,
         "fallback_model": agent.fallback_model,
+        "execution_profile": agent.execution_profile,
+        "capabilities": agent.capabilities,
         "telegram_enabled": agent.telegram_enabled,
         "telegram_chat_id": agent.telegram_chat_id,
         "online_notification_enabled": agent.online_notification_enabled,
@@ -291,7 +302,11 @@ async def start_agent(
     result = await agent_manager.start_agent(config)
 
     if result["status"] == "error":
-        raise HTTPException(status_code=500, detail=result.get("error", "Unknown error"))
+        # A private_local refusal is a policy answer, not a server fault.
+        raise HTTPException(
+            status_code=403 if result.get("refused") else 500,
+            detail=result.get("error", "Unknown error"),
+        )
 
     # Update DB status
     agent.status = result["status"]
@@ -389,6 +404,8 @@ async def restart_agent(agent_id: str, db: AsyncSession = Depends(get_db)):
         "secondary_model": agent.secondary_model,
         "fallback_provider": agent.fallback_provider,
         "fallback_model": agent.fallback_model,
+        "execution_profile": agent.execution_profile,
+        "capabilities": agent.capabilities,
         "telegram_enabled": agent.telegram_enabled,
         "telegram_chat_id": agent.telegram_chat_id,
         "online_notification_enabled": agent.online_notification_enabled,
@@ -442,6 +459,8 @@ async def clone_agent(
         secondary_model=agent.secondary_model,
         fallback_provider=agent.fallback_provider,
         fallback_model=agent.fallback_model,
+        execution_profile=agent.execution_profile,
+        capabilities=agent.capabilities,
     )
     db.add(clone)
     await db.flush()

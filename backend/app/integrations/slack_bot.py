@@ -91,6 +91,7 @@ def setup_slack_handlers(app: AsyncApp):
         # Get response
         response = await orchestrator.route_message(
             agent_id=agent_id,
+            reply_channel="Slack",
             message=message,
         )
 
@@ -161,6 +162,7 @@ def setup_slack_handlers(app: AsyncApp):
 
         response = await orchestrator.route_message(
             agent_id=agent_id,
+            reply_channel="Slack",
             message=text,
         )
 
@@ -193,6 +195,7 @@ def setup_slack_handlers(app: AsyncApp):
 
         response = await orchestrator.route_message(
             agent_id=agent_id,
+            reply_channel="Slack",
             message=text,
         )
 

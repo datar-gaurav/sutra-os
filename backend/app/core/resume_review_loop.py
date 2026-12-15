@@ -90,6 +90,8 @@ async def _ensure_running(agent: Agent) -> None:
         "secondary_model": agent.secondary_model,
         "fallback_provider": agent.fallback_provider,
         "fallback_model": agent.fallback_model,
+        "execution_profile": agent.execution_profile,
+        "capabilities": agent.capabilities,
     })
 
 

@@ -16,6 +16,12 @@ logger = logging.getLogger(__name__)
 # Schema: key → (type, group, label, description)
 # This is the canonical list of all settings configurable from the UI.
 SETTINGS_SCHEMA: dict[str, dict] = {
+    # ── Privacy ─────────────────────────────────────────────────────────────
+    "execution_profile": {
+        "type": "str", "group": "Privacy", "label": "System Execution Profile",
+        "description": "'standard', or 'private_local' to keep every agent and background job on this machine",
+    },
+
     # ── Resilience ──────────────────────────────────────────────────────────
     "llm_retry_max_retries": {
         "type": "int", "group": "Resilience", "label": "LLM Retry Max Attempts",
@@ -31,6 +37,16 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "type": "float", "group": "Resilience", "label": "LLM Retry Max Delay (s)",
         "description": "Maximum delay between retries in seconds",
         "min": 1.0, "max": 120.0,
+    },
+    "llm_request_timeout_seconds": {
+        "type": "int", "group": "Resilience", "label": "Model Response Timeout (s)",
+        "description": "Longest silence from an OpenAI-compatible server before failing or falling back",
+        "min": 5, "max": 1800,
+    },
+    "model_thinking": {
+        "type": "str", "group": "Resilience", "label": "Model Thinking (JSON)",
+        "description": "Per model ('*' for all): voice, tool_selection, memory_extraction, chat, "
+                       "background set to 'on', 'off' or 'default'",
     },
     "circuit_breaker_failure_threshold": {
         "type": "int", "group": "Resilience", "label": "Circuit Breaker Failure Threshold",
@@ -98,6 +114,41 @@ SETTINGS_SCHEMA: dict[str, dict] = {
     },
 
     # ── Memory ──────────────────────────────────────────────────────────────
+    "memory_extraction_mode": {
+        "type": "str", "group": "Memory", "label": "Memory Extraction",
+        "description": "'deferred' (when idle), 'immediate' (after every reply) or 'off'",
+    },
+    "background_idle_seconds": {
+        "type": "int", "group": "Memory", "label": "Idle Time Before Background Work (s)",
+        "description": "Quiet time before memory extraction uses the model",
+        "min": 0, "max": 3600,
+    },
+    "background_max_defer_minutes": {
+        "type": "int", "group": "Memory", "label": "Max Deferral Under Memory Pressure (min)",
+        "description": "Background model work waits at most this long while memory is tight",
+        "min": 0, "max": 1440,
+    },
+    "background_interrupt_inference": {
+        "type": "bool", "group": "Memory", "label": "Interrupt Background Agents",
+        "description": "Stop a background agent's model call when you need the model, then send it again",
+    },
+    "memory_search_mode": {
+        "type": "str", "group": "Memory", "label": "Memory Search",
+        "description": "'hybrid' (meaning and keywords), 'semantic' or 'keyword'",
+    },
+    "memory_auto_delete_enabled": {
+        "type": "bool", "group": "Memory", "label": "Automatic Memory Deletion",
+        "description": "Let maintenance merge and delete old memories. Critical ones are always kept",
+    },
+    "memory_maintenance_dry_run": {
+        "type": "bool", "group": "Memory", "label": "Maintenance Dry Run",
+        "description": "Nightly maintenance only reports what it would do",
+    },
+    "memory_critical_limit": {
+        "type": "int", "group": "Memory", "label": "Critical Memories Per Agent",
+        "description": "Critical memories are always in context, so their number is limited",
+        "min": 1, "max": 200,
+    },
     "memory_decay_half_life_days": {
         "type": "int", "group": "Memory", "label": "Decay Half-Life (days)",
         "description": "Memory importance halves every N days without access",
@@ -129,6 +180,20 @@ SETTINGS_SCHEMA: dict[str, dict] = {
     },
 
     # ── Embeddings ──────────────────────────────────────────────────────────
+    "embedding_provider": {
+        "type": "str", "group": "Embeddings", "label": "Embedding Provider",
+        "description": "'auto' (OpenAI or Ollama), 'local' (local embedding server) or 'none'",
+    },
+    "embedding_query_timeout_ms": {
+        "type": "int", "group": "Embeddings", "label": "Query Timeout (ms)",
+        "description": "How long a turn waits for a local query embedding before using keywords",
+        "min": 10, "max": 10000,
+    },
+    "embedding_idle_seconds": {
+        "type": "int", "group": "Embeddings", "label": "Idle Time Before Embedding (s)",
+        "description": "Quiet time before new memories are embedded locally",
+        "min": 0, "max": 3600,
+    },
     "embedding_batch_size": {
         "type": "int", "group": "Embeddings", "label": "Batch Size",
         "description": "Number of embeddings to process in one API call",
@@ -260,6 +325,13 @@ class SystemSettings:
         for key in updates:
             if key not in SETTINGS_SCHEMA:
                 raise ValueError(f"Unknown setting: {key}")
+        if updates.get("model_thinking"):
+            from app.core.thinking import parse_policy
+
+            try:
+                parse_policy(str(updates["model_thinking"]))
+            except ValueError as e:
+                raise ValueError(f"model_thinking: {e}") from e
 
         # Load existing config row
         result = await db.execute(
@@ -299,6 +371,8 @@ class SystemSettings:
                 return int(value)
             elif t == "float":
                 return float(value)
+            elif t == "bool":  # bool("false") is True, so read the text
+                return value if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
             return str(value)
         except (ValueError, TypeError):
             return value

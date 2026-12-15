@@ -28,6 +28,8 @@ from typing import Literal
 
 from app.config import settings
 from app.core.embeddings import embedding_service
+from app.core.execution_profile import STANDARD, is_private, system_profile
+from app.core.system_settings import sys_settings
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +81,11 @@ class EmbeddingStrategy:
         self.top_k = top_k
 
     async def score(self, message: str, candidates: list[AttachedSkill]) -> dict[str, float]:
-        msg_emb = await embedding_service.aembed(message)
+        if is_private() and sys_settings.get("embedding_provider") != "local" and system_profile() == STANDARD:
+            # Trigger vectors came from another model, so scores would be
+            # meaningless. Empty means "can't score": the router's fallback runs.
+            return {}
+        msg_emb = await embedding_service.aembed(message, kind="query")
         if msg_emb is None:
             return {}
         return {

@@ -10,11 +10,28 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.execution_profile import (
+    agent_is_private,
+    capability_granted,
+    profile_scope,
+    require_local_model,
+    tracing_refusal,
+)
+from app.core.priority import priority_gate
 from app.core.agent_manager import agent_manager
 from app.core.callbacks import UsageCallbackHandler
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
 from app.core.prompt_cache import prompt_cache
 from app.core.retry import RetryConfig, retry_with_backoff
+from app.core.turn_run import (
+    EmptyCompletionError,
+    TurnRun,
+    UnsafeToRetry,
+    failure_text,
+    no_reply,
+    reply_text,
+    tool_names,
+)
 from app.core.token_guard import (
     emergency_trim,
     estimate_messages_tokens,
@@ -61,13 +78,21 @@ _RETRIABLE_PATTERNS = [
     "insufficient_quota",
     "billing",
     "overloaded",
+    "502",
     "503",
+    "504",
+    "timed out",
+    "connection error",
     "capacity",
 ]
 
 
 def _is_retriable_llm_error(error: Exception) -> bool:
     """Check if an LLM error should trigger fallback to the next priority model."""
+    if isinstance(error, UnsafeToRetry):
+        return False
+    if isinstance(error, (EmptyCompletionError, TimeoutError)):
+        return True
     error_str = str(error).lower()
     return any(p in error_str for p in _RETRIABLE_PATTERNS)
 
@@ -83,15 +108,37 @@ def _get_llm_retry() -> RetryConfig:
 
 
 async def _fetch_memory_context(agent_id: str, query: str, db: AsyncSession) -> str:
-    """Return a formatted string of core memories + recall search results + project context."""
+    """Return a formatted string of critical, core, recalled and project memories."""
+    from app.core.memory_service import memory_service
+
+    # Fetched first and on its own: a failure below must not lose these, and a
+    # failure here must not go unnoticed by the model.
+    critical_ids: set[str] = set()
+    critical_section = ""
     try:
-        from app.core.memory_service import memory_service
+        from app.core.project_memory_service import get_active_project
+
+        async with db.begin_nested():  # an error here must not undo the saved message
+            project_id = await get_active_project(db, agent_id)
+            critical = await memory_service.get_critical(db, agent_id, project_id)
+        critical_ids = {m.id for m in critical}
+        if critical:
+            critical_section = "Critical facts, always take these into account:\n" + "\n".join(
+                f"- {m.content}" for m in critical
+            )
+    except Exception:
+        logger.exception("Critical memories could not be loaded for agent %s", agent_id)
+        critical_section = "The user's critical facts (such as allergies) could not be loaded. Say so if one could matter."
+
+    try:
 
         # Run core memory fetch + recall search sequentially (same db session — no concurrent ops)
         core_memories = await memory_service.get_core_memories(db, agent_id)
         memories = await memory_service.search(db, query=query, agent_id=agent_id, limit=5, include_shared=True)
 
-        sections: list[str] = []
+        core_memories = [m for m in core_memories if m.id not in critical_ids]
+        memories = [m for m in memories if m.id not in critical_ids]
+        sections: list[str] = [critical_section] if critical_section else []
 
         # Check for active project and fetch project context
         try:
@@ -113,8 +160,25 @@ async def _fetch_memory_context(agent_id: str, query: str, db: AsyncSession) -> 
 
         return "\n\n".join(sections)
     except Exception as e:
-        logger.debug(f"Memory fetch failed: {e}")
-        return ""
+        logger.warning("Memory fetch failed: %s", e)
+        return critical_section
+
+
+async def _release_connection(db: AsyncSession | None) -> None:
+    """Commit, so the request's pooled DB connection is returned before inference.
+
+    A session keeps its connection until its transaction ends. Holding one for
+    a whole generation while usage tracking and reply saving each need a second
+    one deadlocks the pool once as many turns run as it has connections. The
+    session stays usable and takes a new connection on its next query.
+    """
+    if db is None:
+        return
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
 
 
 async def _fetch_attached_skills(agent_id: str, db: AsyncSession) -> list:
@@ -191,6 +255,7 @@ class Orchestrator:
         exclude: set[tuple[str, str]] | None = None,
         purpose_override_id: str | None = None,
         loaded_skills: list | None = None,
+        checkpointer: Any | None = None,
     ) -> tuple[Any, str | None, str | None, int]:
         """Resolve executor for this turn — wraps the agent's shell with the
         skill overlay routed for this message.
@@ -217,7 +282,7 @@ class Orchestrator:
                     purpose_id, estimated_tokens, db, exclude=exclude
                 )
             except Exception as e:
-                raise RuntimeError(f"Smart routing failed: {e}")
+                raise RuntimeError(f"Smart routing failed: {e}") from e
 
             from app.core.cli_agent_executor import CLI_PROVIDERS, build_cli_executor
 
@@ -241,11 +306,16 @@ class Orchestrator:
                 loaded_skills=loaded_skills,
                 llm_override=llm,
                 provider_override=provider,
+                checkpointer=checkpointer,
             )
             return executor, provider, model, refresh_hours
 
         # Legacy path: assemble per-turn executor from the cached shell
-        executor = build_executor_for_turn(shell, loaded_skills=loaded_skills)
+        if not purpose_id:
+            # Covers an agent whose endpoint was moved off this machine, or whose
+            # profile was tightened, after its model client was built.
+            require_local_model(info.get("llm_provider", ""), info.get("llm_model", ""))
+        executor = build_executor_for_turn(shell, loaded_skills=loaded_skills, checkpointer=checkpointer)
         return executor, None, None, 24
 
     async def _route_skills(
@@ -304,8 +374,37 @@ class Orchestrator:
         chat_history: list[dict] | None = None,
         db: AsyncSession | None = None,
         purpose_override_id: str | None = None,
+        reply_channel: str | None = None,
     ) -> dict[str, Any]:
-        """Route a message to a specific agent and return the response."""
+        """Route a message to a specific agent and return the response.
+
+        ``reply_channel`` names the outside service the caller will post the
+        reply to, if any; agents on the private_local profile refuse those.
+        """
+        info = agent_manager.get_info(agent_id) or {}
+        private = agent_is_private(info)
+        if reply_channel and private:
+            return {
+                "output": f"This agent is private to its machine and can't reply through {reply_channel}.",
+                "error": True,
+            }
+        with profile_scope(private, info):
+            refusal = tracing_refusal()
+            if refusal:
+                return {"output": refusal, "error": True}
+            with priority_gate.turn():
+                return await self._route_message_impl(
+                    agent_id, message, chat_history, db, purpose_override_id=purpose_override_id,
+                )
+
+    async def _route_message_impl(
+        self,
+        agent_id: str,
+        message: str,
+        chat_history: list[dict] | None = None,
+        db: AsyncSession | None = None,
+        purpose_override_id: str | None = None,
+    ) -> dict[str, Any]:
         info = agent_manager.get_info(agent_id)
         if not info:
             return {
@@ -319,7 +418,8 @@ class Orchestrator:
             budget_error = await self._check_daily_token_budget(agent_id, db)
             if budget_error:
                 return {"output": budget_error, "error": True}
-            memory_context = await _fetch_memory_context(agent_id, message, db)
+            if capability_granted(info, "memory_read"):
+                memory_context = await _fetch_memory_context(agent_id, message, db)
 
         # Per-turn skill routing (honors SKILL_ROUTING_ENABLED + per-agent override)
         loaded_skills = await self._route_skills(agent_id, message, db)
@@ -336,6 +436,7 @@ class Orchestrator:
         excluded_models: set[tuple[str, str]] = set()
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
+        run = TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
 
         for attempt in range(max_fallback_attempts):
             try:
@@ -345,6 +446,7 @@ class Orchestrator:
                         exclude=excluded_models or None,
                         purpose_override_id=purpose_override_id,
                         loaded_skills=loaded_skills,
+                        checkpointer=run.saver,
                     )
                 )
             except RuntimeError as e:
@@ -364,7 +466,7 @@ class Orchestrator:
                 }
 
             cb = UsageCallbackHandler()
-            config = {"callbacks": [cb], "recursion_limit": self._get_recursion_limit(agent_id)}
+            config = run.config(callbacks=[cb], recursion_limit=self._get_recursion_limit(agent_id))
 
             # Check prompt cache for non-streaming requests
             msg_dicts = [{"role": "user" if isinstance(m, HumanMessage) else
@@ -375,7 +477,11 @@ class Orchestrator:
                 else self._get_model_name(agent_id)
             )
             # CLI agent turns act on files, so a cached reply would skip real work.
-            cacheable = routed_provider not in ("claude_code", "codex") and prompt_cache.should_cache(msg_dicts)
+            cacheable = (
+                attempt == 0
+                and routed_provider not in ("claude_code", "codex")
+                and prompt_cache.should_cache(msg_dicts)
+            )
             if cacheable:
                 cached = await prompt_cache.get(model_name, msg_dicts)
                 if cached:
@@ -387,6 +493,8 @@ class Orchestrator:
                         )
                     watchdog.heartbeat(agent_id)
                     return {"output": cached, "intermediate_steps": []}
+
+            await _release_connection(db)
 
             # Get the circuit breaker for this agent's LLM provider
             from app.core.system_settings import sys_settings
@@ -400,25 +508,17 @@ class Orchestrator:
             start_ms = time.monotonic()
             try:
                 async def _invoke():
-                    return await executor.ainvoke({"messages": messages}, config=config)
+                    return await executor.ainvoke(await run.next_input(executor, messages), config=config)
 
                 result = await breaker.call(retry_with_backoff, _invoke, _get_llm_retry())
 
                 output_messages = result.get("messages", [])
-                ai_content = ""
-                for msg in reversed(output_messages):
-                    if isinstance(msg, AIMessage) and msg.content:
-                        if isinstance(msg.content, list):
-                            texts = [
-                                b.get("text", "")
-                                for b in msg.content
-                                if isinstance(b, dict) and b.get("type") == "text"
-                            ]
-                            ai_content = "\n".join(texts)
-                        else:
-                            ai_content = str(msg.content)
-                        if ai_content.strip():
-                            break
+                ai_content = reply_text(output_messages, len(messages))
+                no_text = not ai_content
+                if no_text:
+                    ai_content, failed = no_reply(tool_names(output_messages, len(messages)))
+                    if failed:
+                        raise EmptyCompletionError(ai_content)
 
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
 
@@ -450,7 +550,7 @@ class Orchestrator:
                     )
 
                 # Cache the response (if appropriate)
-                if cacheable and ai_content:
+                if cacheable and not no_text:
                     await prompt_cache.set(model_name, msg_dicts, ai_content)
 
                 # Record heartbeat for watchdog
@@ -499,6 +599,20 @@ class Orchestrator:
                     }
 
                 error_str = str(e).lower()
+                tools_done = await run.tools_done(executor, messages)
+
+                if isinstance(e, EmptyCompletionError) and tools_done:
+                    # The work is done; only the summary is missing. Reporting an
+                    # error would invite the caller to run the tools again.
+                    output, _ = no_reply(tools_done)
+                    if db:
+                        await self._save_trace(
+                            db, agent_id=agent_id, input_message=message, output_message=output,
+                            latency_ms=int((time.monotonic() - start_ms) * 1000),
+                            input_tokens=estimated_input_tokens,
+                        )
+                    watchdog.heartbeat(agent_id)
+                    return {"output": output, "intermediate_steps": []}
 
                 # Auto-fallback for retriable LLM errors (rate limit, model not found, etc.)
                 if routed_provider and routed_model and _is_retriable_llm_error(e):
@@ -511,21 +625,20 @@ class Orchestrator:
                     continue
 
                 # Catch 413 / context-too-large and retry with aggressively trimmed context
-                if "413" in error_str or "too large" in error_str or "context_length" in error_str:
+                if not tools_done and (
+                    "413" in error_str or "too large" in error_str or "context_length" in error_str
+                ):
                     logger.warning(f"Payload too large for agent {agent_id}, retrying with emergency trim")
                     try:
                         trimmed = emergency_trim(messages)
                         cb2 = UsageCallbackHandler()
-                        result = await executor.ainvoke({"messages": trimmed}, config={"callbacks": [cb2]})
+                        result = await executor.ainvoke(
+                            {"messages": trimmed}, config=run.start_over(callbacks=[cb2])
+                        )
                         output_messages = result.get("messages", [])
-                        ai_content = ""
-                        for msg in reversed(output_messages):
-                            if isinstance(msg, AIMessage) and msg.content:
-                                ai_content = str(msg.content) if isinstance(msg.content, str) else "\n".join(
-                                    b.get("text", "") for b in msg.content if isinstance(b, dict) and b.get("type") == "text"
-                                )
-                                if ai_content.strip():
-                                    break
+                        ai_content = reply_text(output_messages, len(trimmed))
+                        if not ai_content:
+                            ai_content, _ = no_reply(tool_names(output_messages, len(trimmed)))
                         latency_ms = int((time.monotonic() - start_ms) * 1000)
                         if db:
                             await self._save_trace(
@@ -554,7 +667,7 @@ class Orchestrator:
                         db, agent_id=agent_id, input_message=message,
                         latency_ms=latency_ms, had_error=True, error_message=str(e),
                     )
-                return {"output": f"Error: {str(e)}", "error": True}
+                return {"output": f"Error: {failure_text(e, tools_done)}", "error": True}
 
         # Exhausted all fallback attempts
         return {
@@ -571,6 +684,26 @@ class Orchestrator:
         purpose_override_id: str | None = None,
     ):
         """Stream a response from an agent, yielding chunks."""
+        info = agent_manager.get_info(agent_id) or {}
+        with profile_scope(agent_is_private(info), info):
+            refusal = tracing_refusal()
+            if refusal:
+                yield {"type": "error", "content": refusal}
+                return
+            with priority_gate.turn():
+                async for chunk in self._traced_stream(
+                    agent_id, message, chat_history, db, purpose_override_id,
+                ):
+                    yield chunk
+
+    async def _traced_stream(
+        self,
+        agent_id: str,
+        message: str,
+        chat_history: list[dict] | None,
+        db: AsyncSession | None,
+        purpose_override_id: str | None,
+    ):
         with span(
             "orchestrator.chat_turn",
             agent_id=str(agent_id),
@@ -606,7 +739,8 @@ class Orchestrator:
             if budget_error:
                 yield {"type": "error", "content": budget_error}
                 return
-            memory_context = await _fetch_memory_context(agent_id, message, db)
+            if capability_granted(info, "memory_read"):
+                memory_context = await _fetch_memory_context(agent_id, message, db)
 
         # Per-turn skill routing
         loaded_skills = await self._route_skills(agent_id, message, db)
@@ -623,6 +757,8 @@ class Orchestrator:
         excluded_models: set[tuple[str, str]] = set()
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
+        run = TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
+        tool_calls: list[dict] = []
 
         for attempt in range(max_fallback_attempts):
             try:
@@ -632,6 +768,7 @@ class Orchestrator:
                         exclude=excluded_models or None,
                         purpose_override_id=purpose_override_id,
                         loaded_skills=loaded_skills,
+                        checkpointer=run.saver,
                     )
                 )
             except RuntimeError as e:
@@ -649,15 +786,18 @@ class Orchestrator:
                 return
 
             cb = UsageCallbackHandler()
-            config = {"callbacks": [cb], "recursion_limit": self._get_recursion_limit(agent_id)}
+            config = run.config(callbacks=[cb], recursion_limit=self._get_recursion_limit(agent_id))
 
             start_ms = time.monotonic()
             full_output = ""
-            tool_calls: list[dict] = []
             # Track last complete AI message per LLM call as a fallback
             _last_ai_text: str = ""
-            _event_gen = executor.astream_events({"messages": messages}, config=config, version="v2")
+            await _release_connection(db)
+            _event_gen = None
             try:
+                _event_gen = executor.astream_events(
+                    await run.next_input(executor, messages), config=config, version="v2",
+                )
                 async for event in _event_gen:
                     kind = event["event"]
                     if kind == "on_chat_model_stream":
@@ -698,6 +838,11 @@ class Orchestrator:
                 # If streaming produced nothing but the final LLM call had text, emit it now
                 if not full_output and _last_ai_text:
                     full_output = _last_ai_text
+                    yield {"type": "token", "content": full_output}
+                if not full_output.strip():
+                    full_output, failed = no_reply(await run.tools_done(executor, messages))
+                    if failed:
+                        raise EmptyCompletionError(full_output)
                     yield {"type": "token", "content": full_output}
 
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
@@ -780,6 +925,22 @@ class Orchestrator:
                 except Exception:
                     pass
                 error_str = str(e).lower()
+                tools_done = await run.tools_done(executor, messages)
+
+                if isinstance(e, EmptyCompletionError) and tools_done:
+                    note, _ = no_reply(tools_done)
+                    note = f"\n\n{note}" if full_output else note
+                    yield {"type": "token", "content": note}
+                    if db:
+                        await self._save_trace(
+                            db, agent_id=agent_id, input_message=message,
+                            output_message=full_output + note, tool_calls=tool_calls,
+                            latency_ms=int((time.monotonic() - start_ms) * 1000),
+                            input_tokens=estimated_input_tokens,
+                        )
+                    watchdog.heartbeat(agent_id)
+                    yield {"type": "done", "content": ""}
+                    return
 
                 # Auto-fallback for retriable LLM errors (rate limit, model not found, etc.)
                 if routed_provider and routed_model and _is_retriable_llm_error(e):
@@ -795,14 +956,16 @@ class Orchestrator:
                     continue
 
                 # Catch 413 / context-too-large and retry with aggressively trimmed context
-                if "413" in error_str or "too large" in error_str or "context_length" in error_str:
+                if not tools_done and (
+                    "413" in error_str or "too large" in error_str or "context_length" in error_str
+                ):
                     logger.warning(f"Payload too large for agent {agent_id} (stream), retrying with emergency trim")
                     try:
                         trimmed = emergency_trim(messages)
                         cb2 = UsageCallbackHandler()
                         _retry_last_ai_text = ""
                         _retry_gen = executor.astream_events(
-                            {"messages": trimmed}, config={"callbacks": [cb2]}, version="v2",
+                            {"messages": trimmed}, config=run.start_over(callbacks=[cb2]), version="v2",
                         )
                         try:
                             async for event in _retry_gen:
@@ -824,6 +987,9 @@ class Orchestrator:
                             raise
                         if not full_output and _retry_last_ai_text:
                             full_output = _retry_last_ai_text
+                            yield {"type": "token", "content": full_output}
+                        if not full_output.strip():
+                            full_output, _ = no_reply(await run.tools_done(executor, trimmed))
                             yield {"type": "token", "content": full_output}
                         latency_ms = int((time.monotonic() - start_ms) * 1000)
                         if db:
@@ -855,7 +1021,7 @@ class Orchestrator:
                         db, agent_id=agent_id, input_message=message,
                         latency_ms=latency_ms, had_error=True, error_message=str(e),
                     )
-                yield {"type": "error", "content": str(e)}
+                yield {"type": "error", "content": failure_text(e, tools_done)}
                 return
 
         # Exhausted all fallback attempts
@@ -877,49 +1043,78 @@ class Orchestrator:
         chat_history: list[dict] | None = None,
         memory_context: str = "",
     ):
-        """Convert chat history + current message to LangChain messages."""
+        """Convert chat history + current message to LangChain messages.
+
+        Layout "stable" (default, S1.4) keeps everything before the history
+        byte-identical across turns so local servers (llama.cpp) can reuse the
+        cached prompt: only a date line sits up front; the time, memory recall
+        and @mention hint ride on the final user message. Layout "legacy"
+        restores the previous order (per-second time system message first).
+        """
         import re
-        messages = []
 
-        if memory_context:
-            messages.append(SystemMessage(content=memory_context))
-
-        # Time context injection
-        now = datetime.now(timezone.utc)
-        # We provide UTC and the user's requested Pacific Time
-        # Since the server is likely in the same TZ or we just want to be explicit:
         import pytz
+
+        from app.config import settings
+
         pacific = pytz.timezone("America/Los_Angeles")
+        now = datetime.now(timezone.utc)
         now_pacific = datetime.now(pacific)
-        
         time_hint = (
             f"Current UTC Time: {now.strftime('%Y-%m-%d %H:%M:%S')} UTC.\n"
             f"User's Local Time (Pacific): {now_pacific.strftime('%Y-%m-%d %H:%M:%S')} (America/Los_Angeles).\n"
             f"Today is {now_pacific.strftime('%A, %B %d, %Y')}."
         )
-        messages.append(SystemMessage(content=time_hint))
 
-        # @Mention Detection
+        mention_hint = ""
         mentions = re.findall(r"@(\w+)", message)
         if mentions:
             agent_list = ", ".join(f'"{m}"' for m in mentions)
-            hint = (
+            mention_hint = (
                 f"IMPORTANT — The user has explicitly tagged the following agent(s) by name: {agent_list}. "
                 "You MUST use the 'ask_agent' tool to delegate the relevant sub-task(s) to each tagged agent. "
                 "Do NOT attempt to handle a tagged agent's portion of the task yourself. "
                 "Extract the specific task intended for each tagged agent from the user's message, "
                 "call ask_agent for each one, and incorporate their responses into your final answer."
             )
-            messages.append(SystemMessage(content=hint))
 
-        if chat_history:
-            for msg in chat_history:
-                if msg["role"] == "user":
-                    messages.append(HumanMessage(content=msg["content"]))
-                elif msg["role"] == "assistant":
-                    messages.append(AIMessage(content=msg["content"]))
+        history: list = []
+        summary = ""
+        for msg in chat_history or []:
+            if msg["role"] == "system":  # summary of messages outside the window
+                summary = msg["content"]
+            if msg["role"] == "user":
+                history.append(HumanMessage(content=msg["content"]))
+            elif msg["role"] == "assistant":
+                history.append(AIMessage(content=msg["content"]))
 
-        messages.append(HumanMessage(content=message))
+        layout = getattr(settings, "prompt_cache_layout", "stable")
+        if layout == "legacy":
+            messages = []
+            if memory_context:
+                messages.append(SystemMessage(content=memory_context))
+            messages.append(SystemMessage(content=time_hint))
+            if mention_hint:
+                messages.append(SystemMessage(content=mention_hint))
+            messages.extend(history)
+            messages.append(HumanMessage(content=message))
+            return messages
+
+        # Stable layout: date changes once a day, so the prefix stays cacheable.
+        messages = [SystemMessage(content=(
+            f"Today is {now_pacific.strftime('%A, %B %d, %Y')} (America/Los_Angeles). "
+            "The exact current time and any relevant memories are given in a "
+            "[Context] block at the start of the latest user message."
+            + (f"\n\n{summary}" if summary else "")
+        ))]
+        messages.extend(history)
+        context_parts = [time_hint]
+        if memory_context:
+            context_parts.append(memory_context)
+        if mention_hint:
+            context_parts.append(mention_hint)
+        context_block = "[Context]\n" + "\n\n".join(context_parts) + "\n[/Context]"
+        messages.append(HumanMessage(content=f"{context_block}\n\n{message}"))
         return messages
 
     async def _check_daily_token_budget(self, agent_id: str, db: AsyncSession) -> str | None:
@@ -998,7 +1193,9 @@ class Orchestrator:
                 created_at=datetime.now(timezone.utc),
             )
             db.add(trace)
-            await db.flush()
+            # Commit rather than flush: the caller may keep the session open
+            # for the rest of a long response.
+            await db.commit()
 
             # Immediate alert check for errors (fire-and-forget)
             if had_error:
@@ -1006,6 +1203,10 @@ class Orchestrator:
                 asyncio.create_task(check_trace_for_immediate_alert(agent_id, had_error))
         except Exception as exc:
             logger.warning(f"Failed to save execution trace: {exc}")
+            try:
+                await db.rollback()
+            except Exception:
+                logger.debug("Rollback after trace failure also failed", exc_info=True)
 
 
 # Global singleton

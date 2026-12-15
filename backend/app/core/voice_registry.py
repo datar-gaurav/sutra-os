@@ -166,7 +166,15 @@ class VoiceRegistry:
         for name in self._stt_fallback_order:
             if name not in chain:
                 chain.append(name)
-        return chain
+        return self._private_filter(chain, self._stt)
+
+    def _private_filter(self, chain: list[str], providers: dict) -> list[str]:
+        """Under private_local, keep audio and reply text on this machine."""
+        from app.core.execution_profile import is_local_url, is_private
+
+        if not is_private():
+            return chain
+        return [n for n in chain if is_local_url(providers[n]["base_url"])]
 
     def get_tts_chain(self, override: str | None = None) -> list[str]:
         chain: list[str] = []
@@ -182,7 +190,7 @@ class VoiceRegistry:
                 if name == "xtts_local" and override != "xtts_local":
                     continue
                 chain.append(name)
-        return chain
+        return self._private_filter(chain, self._tts)
 
     def list_stt_providers(self) -> list[str]:
         return list(self._stt_fallback_order)

@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 
+from app.core.priority import priority_gate
 from app.core.voice_registry import voice_registry
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,14 @@ async def transcribe(
     timeout: float = 30.0,
 ) -> Transcription:
     """Transcribe audio bytes. Returns the first successful result."""
+    # A spoken question is on its way, so free the model for it now.
+    with priority_gate.foreground():
+        return await _transcribe(audio, mime, language, provider_override, timeout)
+
+
+async def _transcribe(
+    audio: bytes, mime: str, language: str, provider_override: str | None, timeout: float
+) -> Transcription:
     if not audio:
         raise STTError("empty audio buffer")
 

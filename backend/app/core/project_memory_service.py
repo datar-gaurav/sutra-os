@@ -81,9 +81,7 @@ async def _search_project_memories(
     db: AsyncSession, project_id: str, query: str, limit: int = 5
 ) -> list[Memory]:
     """Search recall-tier memories scoped to a project."""
-    import math
-    from app.core.embeddings import embedding_service
-    from app.core.memory_service import _cosine_similarity, _keyword_score
+    from app.core.memory_service import score_memories
 
     stmt = (
         select(Memory)
@@ -92,7 +90,7 @@ async def _search_project_memories(
             Memory.tier.in_([MemoryTier.recall.value, MemoryTier.archival.value]),
             Memory.is_deleted == False,
         )
-        .order_by(Memory.decay_score.desc())
+        .order_by(Memory.is_critical.desc(), Memory.decay_score.desc())
         .limit(200)
     )
     result = await db.execute(stmt)
@@ -100,19 +98,7 @@ async def _search_project_memories(
     if not memories:
         return []
 
-    query_embedding = await embedding_service.aembed(query)
-
-    scored: list[tuple[float, Memory]] = []
-    for m in memories:
-        if query_embedding and m.embedding:
-            mem_emb = json.loads(m.embedding)
-            sim = _cosine_similarity(query_embedding, mem_emb)
-            score = 0.6 * sim + 0.2 * m.importance_score + 0.2 * m.decay_score
-        else:
-            score = 0.5 * _keyword_score(query, m.content) + 0.3 * m.importance_score + 0.2 * m.decay_score
-        scored.append((score, m))
-
-    scored.sort(key=lambda x: x[0], reverse=True)
+    scored = await score_memories(db, query, list(memories))
     top = [m for score, m in scored[:limit] if score > 0.05]
 
     now = datetime.now(timezone.utc)
@@ -366,6 +352,7 @@ async def compact_project(db: AsyncSession, project_id: str) -> dict:
         select(Memory).where(
             Memory.project_id == project_id,
             Memory.tier != MemoryTier.core.value,
+            Memory.is_critical.is_(False),
             Memory.is_deleted == False,
         )
     )
@@ -385,6 +372,7 @@ async def compact_project(db: AsyncSession, project_id: str) -> dict:
         select(Memory).where(
             Memory.project_id == project_id,
             Memory.tier == MemoryTier.recall.value,
+            Memory.is_critical.is_(False),
             Memory.is_deleted == False,
             Memory.decay_score < consol_threshold,
             Memory.created_at < cutoff,
@@ -392,7 +380,7 @@ async def compact_project(db: AsyncSession, project_id: str) -> dict:
     )
     candidates = result.scalars().all()
 
-    if len(candidates) >= 2:
+    if len(candidates) >= 2 and _setting("memory_auto_delete_enabled", False):
         summary = await _summarize_with_figure_safety(candidates)
         if summary:
             mem = await memory_service.save(
@@ -483,6 +471,7 @@ async def compact_all_projects(db: AsyncSession) -> dict:
 async def _summarize_with_figure_safety(memories: list[Memory]) -> str | None:
     """Summarize memories, preserving numbers/figures."""
     try:
+        from app.core.execution_profile import background_model
         from app.core.llm_registry import llm_registry
         from langchain_core.messages import HumanMessage
 
@@ -494,17 +483,22 @@ async def _summarize_with_figure_safety(memories: list[Memory]) -> str | None:
             f"{content_list}"
         )
 
-        llm = llm_registry.get_chat_model(provider="groq", model="llama-3.1-8b-instant")
+        provider, model = background_model("groq", "llama-3.1-8b-instant")
+        llm = llm_registry.get_chat_model(provider=provider, model=model)
         response = await llm.ainvoke([HumanMessage(content=prompt)])
         return response.content.strip() if hasattr(response, "content") else str(response)
     except Exception as e:
         logger.debug(f"Figure-safe summarization failed: {e}")
+        from app.core.execution_profile import is_private
+        if is_private():
+            return None  # keep the originals until a local model can summarize them
         return " | ".join(m.content for m in memories[:5])
 
 
 async def _summarize_conversation(content: str, title: str | None) -> str | None:
     """Summarize a conversation into a compact memory."""
     try:
+        from app.core.execution_profile import background_model
         from app.core.llm_registry import llm_registry
         from langchain_core.messages import HumanMessage
 
@@ -514,7 +508,8 @@ async def _summarize_conversation(content: str, title: str | None) -> str | None
             f"{content[:3000]}"
         )
 
-        llm = llm_registry.get_chat_model(provider="groq", model="llama-3.1-8b-instant")
+        provider, model = background_model("groq", "llama-3.1-8b-instant")
+        llm = llm_registry.get_chat_model(provider=provider, model=model)
         response = await llm.ainvoke([HumanMessage(content=prompt)])
         return response.content.strip() if hasattr(response, "content") else str(response)
     except Exception as e:
