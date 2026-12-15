@@ -305,3 +305,35 @@ def test_workflow_agent_ids_are_found():
     definition = {"nodes": [{"data": {"agent_id": "a"}}, {"data": {"branches": [{"agentId": "b"}]}},
                             {"data": {"participant_agent_ids": ["c"]}}]}
     assert _agent_ids_in(definition) == {"a", "b", "c"}
+
+
+@pytest.mark.parametrize("profile,sent", [("private_local", 0), ("standard", 1)])
+async def test_private_agent_sends_no_online_notice(monkeypatch, profile, sent):
+    from app.core import agent_manager as am
+    from app.integrations import telegram_bot
+
+    calls = []
+
+    async def send(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(am, "build_agent_shell", lambda _c: object())
+    monkeypatch.setattr(telegram_bot, "send_telegram_message", send)
+    manager = am.AgentManager()
+    result = await manager.start_agent({
+        "id": f"notice-{profile}", "name": "A", "llm_model": "m", "execution_profile": profile,
+        "telegram_enabled": True, "telegram_chat_id": "1", "online_notification_enabled": True,
+    })
+    await asyncio.sleep(0)
+    am.watchdog.unregister(f"notice-{profile}")
+    assert result["status"] == "running" and len(calls) == sent
+
+
+async def test_refused_start_is_reported_as_a_refusal():
+    from app.core.agent_manager import AgentManager
+
+    result = await AgentManager().start_agent({
+        "id": "cloud", "name": "C", "llm_provider": "groq", "llm_model": "m",
+        "enabled_tools": [], "execution_profile": "private_local",
+    })
+    assert result["status"] == "error" and result["refused"]

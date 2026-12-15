@@ -302,7 +302,11 @@ async def start_agent(
     result = await agent_manager.start_agent(config)
 
     if result["status"] == "error":
-        raise HTTPException(status_code=500, detail=result.get("error", "Unknown error"))
+        # A private_local refusal is a policy answer, not a server fault.
+        raise HTTPException(
+            status_code=403 if result.get("refused") else 500,
+            detail=result.get("error", "Unknown error"),
+        )
 
     # Update DB status
     agent.status = result["status"]

@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
+from app.core.execution_profile import PrivacyViolation
 from app.api.routes import agents, auth, chat, llms, memory, system, tools, workflows, jobs, mcp_servers, monitor
 from app.api.routes import approvals, audit, councils, discussions, traces, tasks, roles, teams
 from app.api.routes import goals, triggers, financials
@@ -897,6 +898,12 @@ app = FastAPI(
 # Attach rate limiter to app state
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(PrivacyViolation)
+async def _privacy_violation_handler(request: Request, exc: PrivacyViolation) -> JSONResponse:
+    """The private_local profile refused the request: a policy answer, not a server error."""
+    return JSONResponse(status_code=403, content={"detail": str(exc)})
 
 
 # ── Global unhandled exception handler ───────────────────────────────────────
