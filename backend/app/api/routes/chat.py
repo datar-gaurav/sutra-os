@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import ChatRequest, ChatResponse
 from app.composed_agents.runner import run_once as composed_run_once
-from app.core.execution_profile import agent_is_private, allowed_tool_ids, profile_scope, tool_limit
+from app.core.execution_profile import agent_is_private, allowed_tool_ids, profile_scope, tool_limit, turn_allowlist
 from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
 from app.core.thinking import VOICE, request_kind
 from app.core.agent_manager import agent_manager
@@ -33,7 +33,7 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 def _turn_options(payload: ChatRequest):
     """What the request asks of its turn: how it was entered and which tools it may call."""
     kind = request_kind(VOICE) if payload.input_mode == "voice" else nullcontext()
-    with kind, tool_limit(payload.tool_allowlist):
+    with kind, tool_limit(turn_allowlist(payload.input_mode, payload.tool_allowlist)):
         yield
 
 
@@ -224,7 +224,7 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     agent = await db.get(Agent, payload.agent_id)
     if not agent:
         composed = await db.get(ComposedAgent, payload.agent_id)
-        if composed is not None and payload.tool_allowlist is not None:
+        if composed is not None and turn_allowlist(payload.input_mode, payload.tool_allowlist) is not None:
             raise HTTPException(status_code=422, detail="Composed agents can't limit their tools")
         if composed is not None:
             return await _chat_with_composed_agent(composed, payload, db)

@@ -18,10 +18,11 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from sqlalchemy import select
 
+from app.core.execution_profile import outside_limit
 from app.core.read_only_tools import is_read_only
 from app.core.runs import store
 from app.core.runs.checkpoints import RunSaver
-from app.core.turn_run import TurnRun, UnsafeToRetry, mark_tool_error, message_text, reply_text
+from app.core.turn_run import TurnRun, UnsafeToRetry, mark_tool_error, message_text, refusal, reply_text
 from app.models.agent_run import RunEffect
 
 _MAX_EVENT_CHARS = 20_000
@@ -131,6 +132,8 @@ class DurableTurn(TurnRun):
         call = request.tool_call
         if request.tool is None:
             return await execute(request)  # not one of the agent's tools: an error message, nothing runs
+        if outside_limit(call["name"]):
+            return refusal(call)  # nothing is recorded, because nothing starts
         read_only = is_read_only(call["name"])
         key = self._key(request)
         try:

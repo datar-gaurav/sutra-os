@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.core.chat_models import EmptyCompletionError
+from app.core.execution_profile import outside_limit
 from app.core.read_only_tools import is_read_only
 
 
@@ -30,6 +31,11 @@ def mark_tool_error(error: BaseException, tool: str) -> None:
         pass
 
 
+def refusal(call: dict) -> ToolMessage:
+    return ToolMessage(content=f"'{call['name']}' isn't allowed in this turn. It was not run.", name=call["name"],
+                       tool_call_id=call["id"], status="error")
+
+
 class TurnRun:
     acted = False  # a tool that may have effects was started
 
@@ -41,6 +47,8 @@ class TurnRun:
     async def tool_call(self, request: Any, execute: Any) -> Any:
         """Wraps each tool call; see app/core/runs/turn.py for durable runs."""
         name = request.tool_call["name"]
+        if outside_limit(name):
+            return refusal(request.tool_call)
         self.acted = self.acted or request.tool is not None and not is_read_only(name)
         try:
             return await execute(request)

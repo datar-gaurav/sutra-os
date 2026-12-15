@@ -307,6 +307,17 @@ def tools_limited() -> bool:
     return _tool_limit.get() is not None
 
 
+def turn_allowlist(input_mode: str | None, allowlist: list[str] | None) -> list[str] | None:
+    """The tools a request may use. A spoken request that names none gets none, not all."""
+    return [] if allowlist is None and input_mode == "voice" else allowlist
+
+
+def outside_limit(tool: str) -> bool:
+    """Checked again when a tool is called, whatever the model was offered."""
+    limit = _tool_limit.get()
+    return limit is not None and tool not in limit
+
+
 def allowed_tool_ids(tool_ids: list[str], agent_config: dict[str, Any]) -> list[str]:
     limit = _tool_limit.get()
     kept = [t for t in tool_ids if (limit is None or t in limit) and capability_granted(agent_config, tool_capability(t))]
