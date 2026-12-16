@@ -7,6 +7,7 @@ import asyncio
 import random
 import signal
 from collections import Counter
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import func, update
@@ -89,6 +90,18 @@ async def test_cancel_against_claim_pause_resume_and_end(env):  # noqa: F811
     assert len(done(env)) == total  # nothing acts after the end
     acted = [e for run in runs for e in await effects(env, run) if e.status in ("returned", "unknown")]
     assert len(done(env)) <= len(acted)  # every action is on record, and none was done twice
+
+
+@pytest.mark.parametrize("automation, lasts", [("x", True), (None, False)])
+async def test_waiting_in_the_queue_doesnt_use_up_a_steps_time(env, automation, lasts):  # noqa: F811
+    run = await new(deadline_seconds=60, **({"automation": automation} if automation else {}))
+    async with env.db() as db:
+        an_hour = func.make_interval(0, 0, 0, 0, 1)
+        await db.execute(update(AgentRun).values(
+            created_at=AgentRun.created_at - an_hour, deadline_at=AgentRun.deadline_at - an_hour))
+        await db.commit()
+    run = await store.claim("e", background=True)
+    assert (run.deadline_at > datetime.now(timezone.utc)) == lasts
 
 
 @pytest.mark.parametrize("asked, wanted", [("cancel", "cancelled"), ("pause", "paused")])

@@ -245,6 +245,53 @@ async def test_two_processes_dont_both_have_it(auto):
     assert await rows(auto, AgentRun) == []
 
 
+async def test_one_that_keeps_crashing_is_given_up(auto):
+    await stop_all()
+    async with auto.db() as db:
+        await automations.start(
+            "workflow", await workflow(auto, step("a")), "w", {"input": "", "frames": None}, user_id=None, private=False, db=db)
+        await db.execute(update(AutomationRun).values(
+            status="running", crashes=automations._MAX_CRASHES, lease_expires_at=func.now() - text("interval '1 s'")))
+        await db.commit()
+    await start_all()
+    row = await ended(auto)
+    assert row.status == "failed" and "too many times" in row.error
+    assert auto.server.requests == []
+
+
+async def test_an_answer_deleted_before_it_was_used(auto):
+    """It can't go on with an empty one, as if the agent had said nothing."""
+    await stop_all()
+    async with auto.db() as db:
+        await automations.start(
+            "workflow", await workflow(auto, step("a")), "w", {"input": "", "frames": None}, user_id=None, private=False, db=db)
+        await db.commit()
+    flow = automations.Flow(await automations.executor._claim())
+    with pytest.raises(automations.Waiting):
+        await flow.agent("p", rs.AGENT, "hi")
+    async with auto.db() as db:
+        await db.execute(update(AgentRun).values(status="succeeded", result=None, content_purged_at=func.now()))
+        await db.commit()
+    with pytest.raises(automations.Stop, match="deleted"):
+        await flow.agent("p", rs.AGENT, "hi")
+
+
+async def test_a_plain_workflow_doesnt_write_into_the_execution_that_started_it(auto, monkeypatch):
+    script(auto, [say("one")])
+    monkeypatch.setattr(automations, "wanted", lambda *_: False)
+    token = automations.current.set(object())  # nothing of it may be used
+    try:
+        id_ = await workflow(auto, step("a"))
+        await scheduler.execute_workflow(id_)
+    finally:
+        automations.current.reset(token)
+    from app.models.workflow import Workflow
+
+    [row] = await rows(auto, Workflow)
+    assert row.last_run_status not in ("failed", "error"), row.last_run_logs
+    assert len(auto.server.requests) == 1
+
+
 async def test_a_service_that_was_cut_off_isnt_started_again(auto, monkeypatch):
     calls = []
 
