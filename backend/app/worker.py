@@ -23,6 +23,9 @@ celery_app.conf.update(
 # Register task modules so workers see them.
 celery_app.autodiscover_tasks(["app.tasks"])
 
+_WAIT_FOR_MIGRATION_SECONDS = 180
+_RETRY_SECONDS = 2
+
 
 @worker_init.connect
 def _protect_worker(**_kwargs) -> None:
@@ -31,6 +34,10 @@ def _protect_worker(**_kwargs) -> None:
     Celery only logs an Exception raised here and goes on, so a failure has to end the process.
     """
     import asyncio
+    import time
+
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
 
     async def establish() -> None:
         from app.core import deployment
@@ -39,13 +46,24 @@ def _protect_worker(**_kwargs) -> None:
 
         try:
             async with async_session_factory() as db:
+                await db.execute(text("SELECT 1 FROM system_config LIMIT 1"))  # load() only logs a missing table
                 await sys_settings.load(db)
                 await deployment.establish(db)
         finally:
             await engine.dispose()  # its connections belong to this short-lived loop
 
+    waiting_until = time.monotonic() + _WAIT_FOR_MIGRATION_SECONDS
     try:
-        asyncio.run(establish())
+        while True:
+            try:
+                asyncio.run(establish())
+                return
+            except DBAPIError as e:
+                # Compose starts the backend, which adds missing tables and columns, at the same time.
+                if getattr(e.orig, "sqlstate", None) not in ("42P01", "42703") or time.monotonic() > waiting_until:
+                    raise
+            print("Waiting for the backend to update the database...", flush=True)
+            time.sleep(_RETRY_SECONDS)
     except Exception as e:
         raise SystemExit(f"Refusing to start the worker: {e}") from e
 

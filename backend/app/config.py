@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     # App
     app_name: str = "Sutra"
     debug: bool = False  # Must be explicitly enabled; never default to True in prod
+    sql_echo: bool = False  # logs every statement with its values: personal data, and hundreds of MB a day
 
     # Database
     database_url: str = "postgresql+asyncpg://sutra:sutra_dev@localhost:5432/sutra"
