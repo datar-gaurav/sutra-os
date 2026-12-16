@@ -17,7 +17,7 @@ READ_ONLY = frozenset({
     "evolve_get_system_errors", "notion_search", "notion_get_page", "notion_query_database",
     "linear_list_issues", "jira_search_issues", "slack_list_channels", "gitlab_list_issues",
     "github_list_issues", "github_get_file", "github_search_code", "gdrive_search_files", "gdrive_read_file",
-    "gdrive_list_folder", "gcal_list_events",
+    "gdrive_list_folder", "gcal_list_events", "read_review",
 })
 
 

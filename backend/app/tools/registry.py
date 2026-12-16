@@ -39,6 +39,7 @@ from app.tools.goal_tools import GOAL_TOOL_IDS, create_goal_tools
 from app.tools.telegram_tools import TELEGRAM_TOOL_IDS, create_telegram_tools
 from app.tools.forge_tools import FORGE_TOOL_IDS, create_forge_tools
 from app.tools.google_drive_tools import GOOGLE_DRIVE_TOOL_IDS, create_google_drive_tools
+from app.tools.review_tools import REVIEW_TOOL_IDS, create_review_tools
 from app.tools.scheduling_tools import SCHEDULING_TOOL_IDS, create_scheduling_tools
 from app.tools.evolve_tools import EVOLVE_TOOL_IDS, create_evolve_tools
 from app.tools.fleet_tools import FLEET_TOOL_IDS, create_fleet_tools
@@ -656,6 +657,21 @@ TOOL_CATALOG: list[dict] = [
         "category": "workflows",
         "is_dangerous": False,
     },
+    # ── Repository reviews ────────────────────────────────────────────────────
+    {
+        "id": "start_review",
+        "name": "Start Review",
+        "description": "Run the tests of one commit in a sealed copy on the Mac. Needs REVIEW_ENABLED and the review worker.",
+        "category": "reviews",
+        "is_dangerous": True,
+    },
+    {
+        "id": "read_review",
+        "name": "Read Review",
+        "description": "Read the report of the latest review, and list the repositories that can be reviewed.",
+        "category": "reviews",
+        "is_dangerous": False,
+    },
     # ── Self-Scheduling ────────────────────────────────────────────────────────
     {
         "id": "schedule_self",
@@ -1049,6 +1065,9 @@ def get_tools_by_ids(tool_ids: list[str], agent_id: str | None = None) -> list[B
         for tid in tool_ids:
             if tid in WORKFLOW_TOOL_IDS and tid in wf_tools_map:
                 tools.append(wf_tools_map[tid])
+
+    if any(tid in REVIEW_TOOL_IDS for tid in tool_ids):
+        tools.extend(t for t in create_review_tools() if t.name in tool_ids)
 
     needs_scheduling_tools = any(tid in SCHEDULING_TOOL_IDS for tid in tool_ids)
     if needs_scheduling_tools and agent_id:

@@ -339,16 +339,29 @@ class Flow:
             db.add(request)
         self.ended = True
 
+    async def wait_outside(self, still_open: Callable[[Any], Awaitable[bool]]) -> bool:
+        """Stop until ``answered`` continues it. False if ``still_open`` says that the answer is there already."""
+        async with self._fenced() as (db, row):
+            if not await still_open(db):
+                return False
+            row.state, row.status, row.lease_expires_at = _seal(self.state), "waiting_gate", None
+        self.ended = True
+        return True
+
     async def agent(
         self, path: str, agent_id: str, prompt: str, *, retries: int = 0, seconds: int = 0,
-        conversation_id: str | None = None, memory: bool = False,
+        conversation_id: str | None = None, memory: bool = False, tools: list[str] | None = None,
     ) -> Answer:
-        """The answer of an agent. ``path`` names the step; the same path always gets the same run."""
+        """The answer of an agent. ``path`` names the step; the same path always gets the same run.
+
+        ``tools``: only these, and only if they just read. An empty list means none.
+        """
         from app.core.agent_manager import agent_manager
 
         for attempt in range(retries + 1):
             request = {"agent_id": agent_id, "message": prompt, "input_mode": "text", "background": True,
                        "conversation_id": conversation_id, "automation": self.id, "memory": memory,
+                       **({"tool_allowlist": tools} if tools is not None else {}),
                        **({"deadline_seconds": min(seconds, 86400)} if seconds > 0 else {})}
             key = _run_key(self.id, f"{path}#{attempt}")
             try:
@@ -431,6 +444,7 @@ class AutomationExecutor:
     async def start(self) -> None:
         # The steps register themselves.
         import app.core.goal_engine  # noqa: F401
+        import app.core.reviews  # noqa: F401
         import app.core.scheduler  # noqa: F401
         import app.core.workflow_engine  # noqa: F401
 

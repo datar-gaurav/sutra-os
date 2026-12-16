@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { automationsApi, type AutomationRun } from "@/lib/api";
 
-const KINDS: Record<AutomationRun["kind"], string> = { job: "Job", workflow: "Workflow", trigger: "Trigger", checkin: "Check-in" };
+const KINDS: Record<AutomationRun["kind"], string> = { job: "Job", workflow: "Workflow", trigger: "Trigger", checkin: "Check-in", review: "Review" };
 const ENDED: AutomationRun["status"][] = ["succeeded", "failed", "cancelled", "outcome_unknown"];
 
 function state(a: AutomationRun): [string, string] {
     if (a.unknown.length) return ["Needs an answer", "bg-amber-50 text-amber-700 border-amber-200"];
+    if (a.kind === "review" && a.status === "waiting_gate") return ["Running the tests", "bg-stone-50 text-stone-600 border-stone-200"];
     if (a.approvals || a.status === "waiting_gate") return ["Waiting for your approval", "bg-amber-50 text-amber-700 border-amber-200"];
     switch (a.status) {
         case "succeeded": return ["Done", "bg-green-50 text-green-700 border-green-200"];

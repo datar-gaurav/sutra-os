@@ -259,6 +259,11 @@ class Settings(BaseSettings):
     runs_content_retention_days: float = 7  # message text, tool arguments and results
     runs_event_retention_days: float = 30   # everything else; unresolved actions are always kept
 
+    # ── Repository reviews (S4, app/core/reviews.py) ───────────────────────
+    review_enabled: bool = False            # nothing starts a review by itself, also when this is on
+    review_worker_token: str = ""           # at least 32 characters, the same for scripts/review_worker
+    review_agent_id: str = ""               # a private agent that explains failures; empty: none
+
     # ── Memory (Phase 5.1) ─────────────────────────────────────────────────
     # "deferred" queues extraction until the assistant is idle; "immediate" runs
     # it right after each reply (the old behaviour); "off" disables it.
