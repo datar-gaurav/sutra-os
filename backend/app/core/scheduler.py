@@ -1,10 +1,13 @@
 import asyncio
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 import httpx
 import pytz
 from sqlalchemy import select
+from app.core import action_policy, service_permissions
 from app.core.action_policy import enforced_scope
 from app.core.execution_profile import agents_are_private, is_local_url, is_private, profile_scope
 from app.core.priority import background_task
@@ -126,26 +129,9 @@ async def execute_job(job_id: str):
                     with enforced_scope(job.enforce_approvals):
                         await execute_workflow(job.target_id)
                     job.last_run_status = "success"
-            elif job.execution_type == "n8n_workflow":
-                if job.n8n_webhook_url and is_private() and not is_local_url(job.n8n_webhook_url):
-                    job.last_run_status = "failed"
-                    output_text = "Not sent: private_local allows local URLs only."
-                elif job.n8n_webhook_url:
-                    # trigger n8n webhook
-                    async with httpx.AsyncClient() as client:
-                        resp = await client.post(job.n8n_webhook_url, json={"job_id": job.id, "name": job.name})
-                        if resp.is_success:
-                            job.last_run_status = "success"
-                        else:
-                            job.last_run_status = "failed"
-                            print(f"n8n webhook failed: {resp.status_code}")
-            elif job.execution_type == "docker_script":
-                if job.script_name:
-                    output_text = await _execute_docker_script(job.script_name)
-                    job.last_run_status = "success"
-                else:
-                    job.last_run_status = "failed"
-                    output_text = "Error: No script name provided for docker_script job."
+            else:
+                output_text = await _run_service(job)
+                job.last_run_status = "success"
         except Exception as e:
             print(f"Job execution failed: {e}")
             job.last_run_status = "failed"
@@ -157,6 +143,11 @@ async def execute_job(job_id: str):
         if job.execution_type == "prompt" and await agents_are_private(db, [job.target_id]):
             if job.notify_email or job.notify_telegram_chat_id:
                 print(f"[Scheduler] Job {job.id}: private agent, so no email or Telegram delivery")
+            return
+
+        if job.last_run_status != "success" or not (job.notify_email or job.notify_telegram_chat_id):
+            return
+        if not await _may_notify(job):
             return
 
         # Send email notification if configured
@@ -175,36 +166,69 @@ async def execute_job(job_id: str):
                 output=output_text or "(No text output captured — check logs for workflow/n8n jobs.)"
             )
 
-async def _execute_docker_script(script_name: str) -> str:
-    """Run a python script in a Docker container and return output."""
-    import os
+async def _require_permission(job: Job, name: str, kind: str) -> None:
+    await service_permissions.require(
+        f"job:{job.id}", service_permissions.job_definition(job), name=name, kind=kind, new=job.enforce_approvals)
+
+
+async def _run_service(job: Job) -> str | None:
+    """The steps no agent takes: an n8n workflow or a script in Docker. Raises if it wasn't done."""
+    if job.execution_type == "n8n_workflow":
+        if not job.n8n_webhook_url:
+            raise ValueError("This job has no n8n address.")
+        if is_private() and not is_local_url(job.n8n_webhook_url):
+            raise PermissionError("Not sent: private_local allows local URLs only.")
+        await _require_permission(job, "n8n workflow", action_policy.EXTERNAL)
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(job.n8n_webhook_url, json={"job_id": job.id, "name": job.name})
+        if not resp.is_success:
+            raise RuntimeError(f"n8n answered {resp.status_code}")
+        return None
+    if job.execution_type == "docker_script":
+        if not job.script_name:
+            raise ValueError("No script name provided for docker_script job.")
+        await _require_permission(job, "docker script", action_policy.DESTRUCTIVE)
+        return await asyncio.to_thread(_run_docker_script, service_permissions.script_path(job.script_name))
+    raise ValueError(f"Unknown kind of job: {job.execution_type}")
+
+
+def _run_docker_script(script: Path) -> str:
+    """Run one script in a container without network, and return what it printed."""
     import docker
-    import logging
 
-    scripts_dir = os.path.join(os.getcwd(), "scripts")
-    if not os.path.exists(os.path.join(scripts_dir, script_name)):
-        return f"Error: Script {script_name} not found in {scripts_dir}"
+    client = docker.from_env()
+    if is_private():
+        client.images.get("python:3.11-slim")  # fails if it's missing, where run() would download it
+    output = client.containers.run(
+        image="python:3.11-slim",
+        command=["python", f"/app/{script.name}"],
+        volumes={str(script.parent): {"bind": "/app", "mode": "ro"}},
+        remove=True,
+        detach=False,
+        stdout=True,
+        stderr=True,
+        network_disabled=True,
+        mem_limit="128m",
+        pids_limit=64,
+        cap_drop=["ALL"],
+        security_opt=["no-new-privileges"],
+    )
+    return output.decode("utf-8")
 
+
+async def _may_notify(job: Job | BatchJob) -> bool:
+    """Whether the output may be sent to its email address or Telegram chat."""
     try:
-        client = docker.from_env()
-        if is_private():
-            client.images.get("python:3.11-slim")  # fails if it's missing, where run() would download it
-        # We mount the local scripts directory to /app in the container
-        container = client.containers.run(
-            image="python:3.11-slim",
-            command=["python", f"/app/{script_name}"],
-            volumes={scripts_dir: {"bind": "/app", "mode": "ro"}},
-            remove=True,
-            detach=False,
-            stdout=True,
-            stderr=True,
-            network_disabled=True, # Security: disable network for untrusted scripts
-            mem_limit="128m",       # Security: limit memory
-        )
-        return container.decode("utf-8")
-    except Exception as e:
-        logging.error(f"Docker script execution failed: {e}")
-        return f"Error: {str(e)}"
+        if isinstance(job, Job):
+            await _require_permission(job, "job notification", action_policy.EXTERNAL)
+        else:
+            await service_permissions.require(f"batch:{job.id}", service_permissions.batch_definition(job),
+                                              name="job notification", kind=action_policy.EXTERNAL)
+        return True
+    except service_permissions.NotPermitted as e:
+        print(f"[Scheduler] {job.name}: output not sent. {e}")
+        return False
+
 
 def _send_job_email(to_email: str, job_name: str, output: str):
     """Best-effort SMTP email dispatch. Reads config from environment variables."""
@@ -331,19 +355,8 @@ async def _execute_job_core(job_id: str) -> dict:
             if job.target_id:
                 with enforced_scope(job.enforce_approvals):
                     await execute_workflow(job.target_id)
-        elif job.execution_type == "n8n_workflow":
-            if job.n8n_webhook_url and is_private() and not is_local_url(job.n8n_webhook_url):
-                return {"status": "failed", "error": "Not sent: private_local allows local URLs only."}
-            if job.n8n_webhook_url:
-                async with httpx.AsyncClient() as client:
-                    resp = await client.post(job.n8n_webhook_url, json={"job_id": job.id, "name": job.name})
-                    if not resp.is_success:
-                        return {"status": "failed", "error": f"n8n webhook returned {resp.status_code}"}
-        elif job.execution_type == "docker_script":
-            if job.script_name:
-                output_text = await _execute_docker_script(job.script_name)
-            else:
-                return {"status": "failed", "error": "No script name provided"}
+        else:
+            output_text = await _run_service(job)
         return {"status": "success", "output": output_text}
     except Exception as e:
         return {"status": "failed", "error": str(e)}
@@ -419,7 +432,8 @@ async def execute_batch_job(batch_job_id: str):
             await db.commit()
 
     # Notifications
-    if overall in ("success", "partial"):
+    if overall in ("success", "partial") and (batch.notify_email or batch.notify_telegram_chat_id) \
+            and await _may_notify(batch):
         summary_lines = []
         for jid, res in results.items():
             icon = "✅" if res.get("status") == "success" else "❌"
@@ -629,67 +643,37 @@ async def sync_triggers():
 
 @stays_local
 async def expire_pending_approvals():
-    """Mark pending approval requests as expired if their expires_at has passed.
+    """Close requests whose time has passed, and warn once about those that have 15 minutes left."""
+    from sqlalchemy import func, update
 
-    Supports configurable timeout actions:
-    - Default: mark as expired
-    - Escalation: send notification to Telegram/email before expiring
-    - Auto-reject: expire and resume workflow with rejection
-    """
+    from app.core import gate_stats
     from app.models.approval_request import ApprovalRequest, ApprovalStatus
-    from sqlalchemy import update as sa_update
 
+    now = func.clock_timestamp()
+    pending = ApprovalRequest.status == ApprovalStatus.pending.value
     async with async_session_factory() as db:
-        now = datetime.now()
-
-        # 1. Find approvals that are about to expire (within 15 min) — send escalation warning
-        warning_threshold = datetime.now()
-        warning_threshold_future = datetime.fromtimestamp(now.timestamp() + 15 * 60)
-
-        warning_result = await db.execute(
-            select(ApprovalRequest).where(
-                ApprovalRequest.status == ApprovalStatus.pending.value,
-                ApprovalRequest.expires_at != None,
-                ApprovalRequest.expires_at > now,
-                ApprovalRequest.expires_at <= warning_threshold_future,
-            )
-        )
-        expiring_soon = warning_result.scalars().all()
-        for req in expiring_soon:
-            # Only warn once — check if we already warned (use context field)
-            ctx = req.context or {}
-            if not ctx.get("_expiry_warned"):
-                minutes_left = int((req.expires_at.timestamp() - now.timestamp()) / 60)
-                with profile_scope(await agents_are_private(db, [req.requester_agent_id])):
-                    await _send_expiry_warning(req, minutes_left)
-                ctx["_expiry_warned"] = True
-                req.context = ctx
-        if expiring_soon:
-            await db.commit()
-
-        # 2. Expire approvals past their deadline
-        stmt = (
-            sa_update(ApprovalRequest)
-            .where(ApprovalRequest.status == ApprovalStatus.pending.value)
-            .where(ApprovalRequest.expires_at <= now)
-            .values(status=ApprovalStatus.expired.value)
-        )
-        result = await db.execute(stmt)
+        soon = (await db.execute(select(ApprovalRequest).where(
+            pending, ApprovalRequest.expires_at > now, ApprovalRequest.expires_at <= now + timedelta(minutes=15),
+        ).with_for_update(skip_locked=True))).scalars().all()
+        warn = [r for r in soon if not (r.context or {}).get("_expiry_warned")]
+        for req in warn:
+            req.context = {**(req.context or {}), "_expiry_warned": True}
+        # One statement: a request that is being answered right now is either answered or expired.
+        expired = (await db.execute(update(ApprovalRequest).where(pending, ApprovalRequest.expires_at <= now).values(
+            status=ApprovalStatus.expired.value).returning(ApprovalRequest))).scalars().all()
+        for req in expired:
+            if req.workflow_id and (workflow := await db.get(Workflow, req.workflow_id)):
+                if workflow.last_run_status == "waiting_approval":
+                    workflow.last_run_status = "expired"
         await db.commit()
-        if result.rowcount:
-            print(f"Expired {result.rowcount} approval requests.")
-
-            # 3. Send expiry notifications
-            expired_result = await db.execute(
-                select(ApprovalRequest).where(
-                    ApprovalRequest.status == ApprovalStatus.expired.value,
-                    ApprovalRequest.expires_at != None,
-                    ApprovalRequest.expires_at >= datetime.fromtimestamp(now.timestamp() - 10 * 60),
-                )
-            )
-            for req in expired_result.scalars().all():
-                with profile_scope(await agents_are_private(db, [req.requester_agent_id])):
-                    await _send_expiry_notification(req)
+        private = {r.id: await agents_are_private(db, [r.requester_agent_id]) for r in [*warn, *expired]}
+    for req in warn:
+        with profile_scope(private[req.id]):
+            await _send_expiry_warning(req, int((req.expires_at.timestamp() - time.time()) / 60))
+    for req in expired:
+        gate_stats.count("workflow gate" if req.workflow_id else "agent request", "request", "expired")
+        with profile_scope(private[req.id]):
+            await _send_expiry_notification(req)
 
 
 async def _send_expiry_warning(req, minutes_left: int):
@@ -830,6 +814,9 @@ async def run_fleet_triage():
     from app.core.fleet_orchestrator import triage_and_enqueue
 
     try:
+        if (definition := service_permissions.triage_definition())["repos"]:
+            await service_permissions.require(
+                service_permissions.TRIAGE, definition, name="fleet triage", kind=action_policy.EXTERNAL)
         async with async_session_factory() as db:
             job = await triage_and_enqueue(db)
         if job:

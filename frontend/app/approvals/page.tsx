@@ -9,6 +9,7 @@ import {
 import { approvalsApi, agentsApi, type ApprovalRequest, type Agent } from "@/lib/api";
 import { wsClient } from "@/lib/ws";
 import { ActionQueue, ApprovalScreens } from "./actions";
+import { Authorization } from "./authorization";
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -45,6 +46,7 @@ function ExpiryCountdown({ expiresAt }: { expiresAt: string }) {
             if (diff <= 0) { setRemaining("Expired"); return; }
             const m = Math.floor(diff / 60000);
             const s = Math.floor((diff % 60000) / 1000);
+            if (m >= 120) { setRemaining(`${Math.floor(m / 60)}h`); return; }
             setRemaining(m > 0 ? `${m}m ${s}s` : `${s}s`);
         }
         calc();
@@ -243,7 +245,7 @@ export default function ApprovalsPage() {
     const [requests, setRequests] = useState<ApprovalRequest[]>([]);
     const [agentMap, setAgentMap] = useState<Record<string, string>>({});
     const [loading, setLoading] = useState(true);
-    const [tab, setTab] = useState<"pending" | "history">("pending");
+    const [tab, setTab] = useState<"pending" | "history" | "authorization">("pending");
     const [historyFilter, setHistoryFilter] = useState<string>("approved");
     const [refreshing, setRefreshing] = useState(false);
 
@@ -336,6 +338,12 @@ export default function ApprovalsPage() {
                 >
                     History
                 </button>
+                <button
+                    onClick={() => setTab("authorization")}
+                    className={`px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition-colors ${tab === "authorization" ? "border-stone-600 text-stone-700" : "border-transparent text-stone-500 hover:text-stone-700"}`}
+                >
+                    Authorization
+                </button>
                 {tab === "history" && (
                     <div className="ml-auto mb-1">
                         <select
@@ -364,7 +372,7 @@ export default function ApprovalsPage() {
             {/* List */}
             <div className="flex-1 overflow-y-auto p-6">
                 {tab === "pending" && <ActionQueue agentMap={agentMap} />}
-                {sorted.length === 0 ? (
+                {tab === "authorization" ? <Authorization /> : sorted.length === 0 ? (
                     <div className="flex flex-col items-center justify-center h-64 text-stone-400">
                         <ShieldCheck className="w-12 h-12 mb-3 opacity-30" />
                         <p className="text-sm">

@@ -10,7 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.security import get_current_user
+from app.core import service_permissions
+from app.core.security import Caller, get_caller, get_current_user
 from app.db.session import get_db
 from app.models.fleet import FleetJob, FleetStatus
 from app.models.user import User
@@ -123,9 +124,11 @@ async def list_jobs(
 async def create_job(
     payload: FleetCreateRequest,
     db: AsyncSession = Depends(get_db),
+    caller: Caller = Depends(get_caller),
     current_user: User = Depends(get_current_user),
 ):
     """Manually enqueue a job — bypasses triage."""
+    service_permissions.person_only(caller, "fleet job")
     job = FleetJob(
         repo_url=payload.repo_url,
         issue_ref=payload.issue_ref,
@@ -151,9 +154,11 @@ async def create_job(
 @router.post("/triage", response_model=FleetJobResponse | None)
 async def trigger_triage(
     db: AsyncSession = Depends(get_db),
+    caller: Caller = Depends(get_caller),
     current_user: User = Depends(get_current_user),
 ):
     """Run one triage pass on demand (the scheduler also runs this hourly)."""
+    service_permissions.person_only(caller, "fleet job")
     return await fleet.triage_and_enqueue(db)
 
 

@@ -49,6 +49,12 @@ MIGRATIONS: list[tuple[str, str]] = [
         "UPDATE approval_requests SET used_at = now() WHERE used_at IS NULL AND workflow_id IS NOT NULL "
         "AND status = 'approved' AND NOT COALESCE((context::jsonb) ? 'execution', FALSE)",
     ),
+    (
+        # S3.1: gates had no time limit. Those still open get the default from now on.
+        "approval_requests.gate_expiry",
+        "UPDATE approval_requests SET expires_at = now() + interval '24 hours' WHERE status = 'pending' "
+        "AND workflow_id IS NOT NULL AND expires_at IS NULL",
+    ),
     # ── S1: which model embedded a chunk ─────────────────────────────────────
     (
         "document_chunks.embedding_model",

@@ -14,7 +14,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.core import action_policy
+from app.core import action_policy, gate_stats
 from app.core.chat_models import EmptyCompletionError
 from app.core.execution_profile import outside_limit
 from app.core.read_only_tools import is_read_only
@@ -54,6 +54,12 @@ def not_run(call: dict, reason: str) -> ToolMessage:
                        name=call["name"], tool_call_id=call["id"], status="error")
 
 
+def count(request: Any, action: action_policy.Action, outcome: str) -> None:
+    """For the dashboard. A tool that doesn't exist may be named after something private."""
+    if request.tool is not None:
+        gate_stats.count(action.tool, action.kind, outcome)
+
+
 def inside_tool():
     """What a tool sets off (another agent, a workflow) wasn't typed by a person."""
     return action_policy.origin_scope(action_policy.AUTONOMOUS)
@@ -70,11 +76,15 @@ class TurnRun:
     async def tool_call(self, request: Any, execute: Any) -> Any:
         """Wraps each tool call; see app/core/runs/turn.py for durable runs."""
         name = request.tool_call["name"]
-        if outside_limit(name):
-            return refusal(request.tool_call)
         action = action_policy.describe(name, request.tool_call["args"])
-        if request.tool is not None and action_policy.needs_approval(action):
+        if outside_limit(name):
+            count(request, action, "refused")
+            return refusal(request.tool_call)
+        if not action_policy.needs_approval(action):
+            count(request, action, "allowed")
+        elif request.tool is not None:
             if action_policy.enforced():
+                count(request, action, "refused")
                 # Only a durable run can stop and wait for a person.
                 return not_run(request.tool_call, "it needs the user's approval, which only a durable task can ask for")
             action_policy.note_audit(action)

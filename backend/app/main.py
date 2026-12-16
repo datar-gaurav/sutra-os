@@ -12,7 +12,7 @@ from slowapi.errors import RateLimitExceeded
 
 from app.core.execution_profile import PrivacyViolation
 from app.api.routes import agents, auth, chat, llms, memory, system, tools, workflows, jobs, mcp_servers, monitor
-from app.api.routes import action_approvals, approvals, audit, councils, discussions, traces, tasks, roles, teams
+from app.api.routes import action_approvals, approvals, audit, authorization, councils, discussions, traces, tasks, roles, teams
 from app.api.routes import goals, triggers, financials
 from app.api.routes import batch_jobs as batch_jobs_routes
 from app.api.routes import knowledge
@@ -901,6 +901,9 @@ async def lifespan(app: FastAPI):
         scheduler.shutdown()
         logger.info("✅ APScheduler shut down.")
 
+    from app.core import gate_stats
+    await gate_stats.flush()
+
     # Close browser sessions
     try:
         from app.core.browser_session_manager import browser_session_manager
@@ -996,6 +999,7 @@ app.include_router(tasks.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(discussions.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(councils.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(action_approvals.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(authorization.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(approvals.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(roles.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(teams.router, prefix="/api", dependencies=_auth_dep)

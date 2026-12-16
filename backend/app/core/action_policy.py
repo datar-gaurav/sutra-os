@@ -31,6 +31,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from app.core import gate_stats
 from app.core.read_only_tools import READ_ONLY
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,7 @@ would_have_stopped: dict[str, int] = {}  # by tool, since the start
 
 def note_audit(action: Action) -> None:
     would_have_stopped[action.tool] = would_have_stopped.get(action.tool, 0) + 1
+    gate_stats.count(action.tool, action.kind, "audited")
     logger.info("gate audit: %s (%s, %s) would need approval", action.tool, action.kind, _origin.get())
 
 

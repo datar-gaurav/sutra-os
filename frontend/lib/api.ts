@@ -1511,6 +1511,37 @@ export const actionApprovalsApi = {
         apiFetch<ApprovalDevice>(`/api/action-approvals/devices/${id}`, { method: "DELETE" }),
 };
 
+// ─── Authorization dashboard (backend/app/api/routes/authorization.py) ───────
+
+export type Outcome = "allowed" | "audited" | "asked" | "approved" | "rejected" | "expired" | "refused" | "unknown";
+
+export interface AuthorizationSummary {
+    mode: string;
+    days: number;
+    totals: Record<Outcome, number>;
+    now: { actions_pending: number; requests_pending: number; outcomes_unknown: number; services_waiting: number };
+    tools: ({ tool: string; kind: string } & Record<Outcome, number>)[];
+}
+
+export interface Service {
+    subject: string;
+    name: string;
+    does: string;
+    active: boolean;
+    state: "permitted" | "waiting" | "audited";
+    digest: string;
+}
+
+export const authorizationApi = {
+    summary: (days: number) => apiFetch<AuthorizationSummary>(`/api/authorization/summary?days=${days}`),
+    services: () => apiFetch<Service[]>("/api/authorization/services"),
+    // The digest of what was on screen, so nothing else can be permitted.
+    permit: (shown: Service) => apiFetch<unknown>(
+        `/api/authorization/services/${encodeURIComponent(shown.subject)}/permit?digest=${shown.digest}`, { method: "POST" }),
+    revoke: (shown: Service) => apiFetch<unknown>(
+        `/api/authorization/services/${encodeURIComponent(shown.subject)}/revoke`, { method: "POST" }),
+};
+
 // ─── Approval Request Types & API ────────────────────────────────────────────
 
 export type ApprovalCategory = "financial" | "external" | "destructive" | "strategic" | "general";
@@ -1621,6 +1652,7 @@ export interface Job {
     notify_telegram_chat_id: string | null;
     last_run_at: string | null;
     last_run_status: string | null;
+    permission: "not_needed" | "permitted" | "waiting" | "audited";
     created_at: string;
 }
 

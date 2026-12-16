@@ -4,11 +4,26 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import JobCreate, JobResponse, JobUpdate
+from app.core import service_permissions
+from app.core.security import Caller, get_caller
 from app.db.session import get_db
 from app.models.job import Job
 from app.core.scheduler import sync_jobs
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
+
+
+async def _set_up(db: AsyncSession, job: Job, caller: Caller, before: dict | None = None) -> None:
+    await service_permissions.set_up(db, f"job:{job.id}", service_permissions.job_definition(job),
+                                     via=caller.via, user_id=caller.user.id, before=before)
+
+
+async def _shown(db: AsyncSession, job: Job) -> JobResponse:
+    out = JobResponse.model_validate(job)
+    out.permission = await service_permissions.state(
+        db, f"job:{job.id}", service_permissions.job_definition(job), new=job.enforce_approvals)
+    return out
+
 
 @router.get("/scripts")
 async def list_available_scripts():
@@ -25,20 +40,22 @@ async def list_available_scripts():
 async def list_jobs(db: AsyncSession = Depends(get_db)):
     """List all scheduled jobs."""
     result = await db.execute(select(Job).order_by(Job.created_at.desc()))
-    return result.scalars().all()
+    return [await _shown(db, job) for job in result.scalars().all()]
 
 @router.post("/", response_model=JobResponse)
-async def create_job(job_in: JobCreate, db: AsyncSession = Depends(get_db)):
+async def create_job(job_in: JobCreate, db: AsyncSession = Depends(get_db), caller: Caller = Depends(get_caller)):
     """Create a new job."""
     job = Job(**job_in.model_dump())
     db.add(job)
+    await db.flush()
+    await _set_up(db, job, caller)
     await db.commit()
     await db.refresh(job)
     
     # Sync jobs with scheduler
     await sync_jobs()
     
-    return job
+    return await _shown(db, job)
 
 @router.get("/{job_id}", response_model=JobResponse)
 async def get_job(job_id: str, db: AsyncSession = Depends(get_db)):
@@ -46,26 +63,30 @@ async def get_job(job_id: str, db: AsyncSession = Depends(get_db)):
     job = await db.get(Job, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    return job
+    return await _shown(db, job)
 
 @router.put("/{job_id}", response_model=JobResponse)
-async def update_job(job_id: str, job_in: JobUpdate, db: AsyncSession = Depends(get_db)):
+async def update_job(
+    job_id: str, job_in: JobUpdate, db: AsyncSession = Depends(get_db), caller: Caller = Depends(get_caller),
+):
     """Update a specific job."""
     job = await db.get(Job, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
         
+    before = service_permissions.job_definition(job)
     update_data = job_in.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(job, field, value)
-        
+
+    await _set_up(db, job, caller, before)
     await db.commit()
     await db.refresh(job)
     
     # Sync jobs with scheduler
     await sync_jobs()
     
-    return job
+    return await _shown(db, job)
 
 @router.delete("/{job_id}")
 async def delete_job(job_id: str, db: AsyncSession = Depends(get_db)):
@@ -75,6 +96,7 @@ async def delete_job(job_id: str, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Job not found")
         
     await db.delete(job)
+    await service_permissions.forget(db, f"job:{job_id}")
     await db.commit()
     
     # Sync jobs with scheduler

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import func, select
 
+from app.core import gate_stats
 from app.core.action_approvals import SCREEN, SESSION, Denied, audit
 from app.db.session import async_session_factory
 from app.models.approval_request import ApprovalRequest, ApprovalStatus
@@ -38,6 +39,7 @@ async def decide(
         if req.expires_at and (await db.execute(select(func.clock_timestamp() >= req.expires_at))).scalar_one():
             req.status = ApprovalStatus.expired.value
             await db.commit()
+            gate_stats.count(_kind_of(req), "request", "expired")
             raise Denied("Approval request has expired", 400)
         req.status = (ApprovalStatus.approved if approve else ApprovalStatus.rejected).value
         req.reviewer_user_id, req.reviewer_note = user_id, note
@@ -47,10 +49,15 @@ async def decide(
         audit(db, user_id, "approve_request" if approve else "reject_request", "approval_request", req.id, {"via": via})
         await db.commit()
         await db.refresh(req)
+    gate_stats.count(_kind_of(req), "request", "approved" if approve else "rejected")
     if approve:
         _start(_follow_up(req))
     await _announce(req)
     return req
+
+
+def _kind_of(req: ApprovalRequest) -> str:
+    return "workflow gate" if req.workflow_id else "agent request"
 
 
 async def agent_of(approval_id: str) -> str | None:

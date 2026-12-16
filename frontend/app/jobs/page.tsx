@@ -206,6 +206,12 @@ export default function JobsPage() {
                                     <span className="font-mono uppercase">{prettySchedule(job.cron_expression)}</span>
                                 </div>
 
+                                {job.permission === "waiting" && (
+                                    <Link href="/approvals" className="block mb-4 text-sm text-amber-700 hover:underline">
+                                        Doesn&apos;t run until you permit it under Approvals, Authorization.
+                                    </Link>
+                                )}
+
                                 {/* Last run info */}
                                 <div className="flex items-center gap-1.5 text-xs text-stone-400">
                                     <StatusIcon status={job.last_run_status} />

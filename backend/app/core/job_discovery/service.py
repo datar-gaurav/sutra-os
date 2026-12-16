@@ -332,8 +332,10 @@ async def promote_to_application(posting_id: str) -> dict:
             "job_url": app_row.job_url,
         }
         try:
+            from app.core.action_policy import enforced_scope
             from app.core.resume_review_loop import run_resume_review_loop
-            asyncio.create_task(run_resume_review_loop(application_id, fire_payload))
+            with enforced_scope(trigger.enforce_approvals):  # the task keeps it
+                asyncio.create_task(run_resume_review_loop(application_id, fire_payload))
             fired = True
         except Exception as e:
             logger.exception("Failed to schedule resume review loop: %s", e)

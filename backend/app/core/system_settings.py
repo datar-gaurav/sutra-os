@@ -103,6 +103,12 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "description": "'off', 'audit' (only log what would need approval) or 'enforce'. New automations are always enforced",
     },
 
+    "workflow_approval_hours": {
+        "type": "float", "group": "Tools", "label": "Workflow Approval Time (hours)",
+        "description": "How long a workflow waits at an approval gate. Single actions always have 10 minutes",
+        "min": 0.25, "max": 720,
+    },
+
     # ── Durable runs ────────────────────────────────────────────────────────
     "runs_lease_seconds": {
         "type": "int", "group": "Durable Runs", "label": "Executor Lease (s)",
