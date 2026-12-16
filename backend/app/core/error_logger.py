@@ -35,12 +35,16 @@ async def log_error(
         from app.models.error_log import ErrorLog
 
         error_type = type(error).__name__
-        message = str(error)
+        from app.core.redact import redact, redact_text
+
+        message = redact_text(str(error))
         traceback_str = tb.format_exc()
         if traceback_str.strip() == "NoneType: None":
             traceback_str = None
+        elif traceback_str:
+            traceback_str = redact_text(traceback_str)
 
-        context_str = json.dumps(context) if context else None
+        context_str = json.dumps(redact(context)) if context else None
 
         async with async_session_factory() as db:
             record = ErrorLog(

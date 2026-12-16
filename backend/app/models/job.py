@@ -28,6 +28,8 @@ class Job(Base):
     cron_expression = Column(String, nullable=False) # e.g., "0 11 * * 1,2"
     timezone = Column(String, nullable=False, default="America/Los_Angeles")
     is_active = Column(Boolean, default=True)
+    # Actions of its agents need approval. Rows from before S3 have false (db_migrations.py).
+    enforce_approvals = Column(Boolean, nullable=False, default=True)
     
     last_run_at = Column(DateTime, nullable=True)
     last_run_status = Column(String, nullable=True) # 'running', 'success', 'failed'

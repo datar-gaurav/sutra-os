@@ -14,6 +14,41 @@ logger = logging.getLogger(__name__)
 # Each entry: (description, SQL)
 # Uses PostgreSQL "ADD COLUMN IF NOT EXISTS" (supported in PG 9.6+).
 MIGRATIONS: list[tuple[str, str]] = [
+    # ── S3: what existed before keeps its behaviour; new rows are enforced ────
+    (
+        "agent_runs.enforced",
+        "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS enforced BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "workflows.enforce_approvals",
+        "ALTER TABLE workflows ADD COLUMN IF NOT EXISTS enforce_approvals BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "jobs.enforce_approvals",
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS enforce_approvals BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "agent_triggers.enforce_approvals",
+        "ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS enforce_approvals BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "agent_goals.enforce_approvals",
+        "ALTER TABLE agent_goals ADD COLUMN IF NOT EXISTS enforce_approvals BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "api_keys.can_approve",
+        "ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS can_approve BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "approval_requests.used_at",
+        "ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS used_at TIMESTAMPTZ",
+    ),
+    (
+        # Gates approved before could let any later run of the workflow through.
+        "approval_requests.retire_old_gates",
+        "UPDATE approval_requests SET used_at = now() WHERE used_at IS NULL AND workflow_id IS NOT NULL "
+        "AND status = 'approved' AND NOT COALESCE((context::jsonb) ? 'execution', FALSE)",
+    ),
     # ── S1: which model embedded a chunk ─────────────────────────────────────
     (
         "document_chunks.embedding_model",

@@ -74,6 +74,8 @@ class ApprovalRequest(Base, TimestampMixin):
     reviewer_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # single use
+
     # Expiry
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

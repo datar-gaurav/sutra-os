@@ -29,6 +29,7 @@ from app.core.retry import RetryConfig, retry_with_backoff
 from app.core.turn_run import (
     EmptyCompletionError,
     TurnRun,
+    NeedsApproval,
     UnsafeToRetry,
     failure_text,
     no_reply,
@@ -650,12 +651,13 @@ class Orchestrator:
                         return {"output": f"Error: message too large for model context window", "error": True}
 
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
-                logger.error(f"Error routing message to agent {agent_id}: {e}")
-                if db:
-                    await self._save_trace(
-                        db, agent_id=agent_id, input_message=message,
-                        latency_ms=latency_ms, had_error=True, error_message=str(e),
-                    )
+                if not isinstance(e, NeedsApproval):  # that isn't a failure
+                    logger.error(f"Error routing message to agent {agent_id}: {e}")
+                    if db:
+                        await self._save_trace(
+                            db, agent_id=agent_id, input_message=message,
+                            latency_ms=latency_ms, had_error=True, error_message=str(e),
+                        )
                 return {"output": f"Error: {failure_text(e, tools_done)}", "error": True}
 
         # Exhausted all fallback attempts
@@ -1010,12 +1012,13 @@ class Orchestrator:
                         return
 
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
-                logger.error(f"Error streaming from agent {agent_id}: {e}")
-                if db:
-                    await self._save_trace(
-                        db, agent_id=agent_id, input_message=message,
-                        latency_ms=latency_ms, had_error=True, error_message=str(e),
-                    )
+                if not isinstance(e, NeedsApproval):  # that isn't a failure
+                    logger.error(f"Error streaming from agent {agent_id}: {e}")
+                    if db:
+                        await self._save_trace(
+                            db, agent_id=agent_id, input_message=message,
+                            latency_ms=latency_ms, had_error=True, error_message=str(e),
+                        )
                 yield {"type": "error", "content": failure_text(e, tools_done)}
                 return
 

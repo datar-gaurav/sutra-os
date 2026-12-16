@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { approvalsApi, agentsApi, type ApprovalRequest, type Agent } from "@/lib/api";
 import { wsClient } from "@/lib/ws";
+import { ActionQueue, ApprovalScreens } from "./actions";
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -208,7 +209,7 @@ function ApprovalCard({
                                     className="flex-1 py-2 text-sm font-medium rounded-lg bg-green-600 text-white hover:bg-green-700 disabled:opacity-50 flex items-center justify-center gap-2"
                                 >
                                     {deciding === "approve" ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-                                    Approve & Execute
+                                    Approve
                                 </button>
                                 <button
                                     onClick={() => handleDecision("reject")}
@@ -362,6 +363,7 @@ export default function ApprovalsPage() {
 
             {/* List */}
             <div className="flex-1 overflow-y-auto p-6">
+                {tab === "pending" && <ActionQueue agentMap={agentMap} />}
                 {sorted.length === 0 ? (
                     <div className="flex flex-col items-center justify-center h-64 text-stone-400">
                         <ShieldCheck className="w-12 h-12 mb-3 opacity-30" />
@@ -376,6 +378,7 @@ export default function ApprovalsPage() {
                         ))}
                     </div>
                 )}
+                {tab === "pending" && <ApprovalScreens />}
             </div>
         </div>
     );

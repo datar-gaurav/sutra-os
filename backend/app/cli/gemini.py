@@ -4,7 +4,9 @@ import os
 import sys
 
 from langchain_google_genai import ChatGoogleGenerativeAI
-from langgraph.prebuilt import create_react_agent
+from langgraph.prebuilt import ToolNode, create_react_agent
+
+from app.core.turn_run import TurnRun
 
 from app.tools.os_tools import (
     list_directory,
@@ -68,7 +70,7 @@ async def run_cli(instruction: str):
     ]
     
     # Create the agent
-    agent = create_react_agent(llm, tools)
+    agent = create_react_agent(llm, ToolNode(tools, awrap_tool_call=TurnRun().tool_call))
     
     # Run the agent
     system_message = (

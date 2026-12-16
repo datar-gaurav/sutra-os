@@ -18,11 +18,23 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from sqlalchemy import select
 
+from app.core import action_approvals, action_policy
 from app.core.execution_profile import outside_limit
 from app.core.read_only_tools import is_read_only
+from app.core.redact import redact, redact_text
 from app.core.runs import store
 from app.core.runs.checkpoints import RunSaver
-from app.core.turn_run import TurnRun, UnsafeToRetry, mark_tool_error, message_text, refusal, reply_text
+from app.core.turn_run import (
+    NeedsApproval,
+    TurnRun,
+    UnsafeToRetry,
+    inside_tool,
+    mark_tool_error,
+    message_text,
+    not_run,
+    refusal,
+    reply_text,
+)
 from app.models.agent_run import RunEffect
 
 _MAX_EVENT_CHARS = 20_000
@@ -63,6 +75,8 @@ class DurableTurn(TurnRun):
         self.stopping: str | None = None  # set by the executor: pause, cancel, deadline, shutdown
         self.problem: UnsafeToRetry | None = None  # why the turn can't go on
         self.acting = 0  # tools with effects running now
+        self._open = 0  # tool calls of the current step that haven't ended
+        self._parked: set[str] = set()  # approvals that some of them are waiting for
         self.before_event = None  # flushes streamed text, so events stay in order
 
     async def load(self) -> None:
@@ -134,6 +148,14 @@ class DurableTurn(TurnRun):
             return await execute(request)  # not one of the agent's tools: an error message, nothing runs
         if outside_limit(call["name"]):
             return refusal(call)  # nothing is recorded, because nothing starts
+        self._open += 1
+        try:
+            return await self._tool_call(request, execute)
+        finally:
+            self._open -= 1
+
+    async def _tool_call(self, request: Any, execute: Any) -> Any:
+        call = request.tool_call
         read_only = is_read_only(call["name"])
         key = self._key(request)
         try:
@@ -143,7 +165,8 @@ class DurableTurn(TurnRun):
             raise self._stop(e)
         self.acting += not read_only
         try:
-            result = await execute(request)
+            with inside_tool():
+                result = await execute(request)
         except Exception as e:
             # A tool that fails part-way may have acted, for example a request that timed out.
             await self._finish(key, "failed" if read_only else "unknown", {"error": type(e).__name__})
@@ -172,11 +195,17 @@ class DurableTurn(TurnRun):
         """Record the intention to call a tool. Returns a message if it must not run."""
         if self.problem:  # whoever caught it and tried again: nothing runs after that
             raise self.problem
+        action = action_policy.describe(call["name"], call["args"])
+        gated = action_policy.needs_approval(action)
+        if gated and not action_policy.enforced():
+            action_policy.note_audit(action)
+            gated = False
         if self.stopping:
             raise self._stop(RunStopped(self.stopping))
         if self.before_event:
             await self.before_event()
         unknown = None  # the tool whose outcome isn't known
+        waiting_for = None  # the question this call has to wait for
         async with store.fenced(self.lease) as (db, run):
             if run.stop_requested:
                 raise self._stop(RunStopped(run.stop_requested))
@@ -188,9 +217,15 @@ class DurableTurn(TurnRun):
             if effect is None and not read_only and (open_ := await self._left_open(db, run)):
                 # Asked for anew instead of continued. It may be the same action in other words.
                 unknown = open_.tool
+            elif effect is None and gated and not (
+                    answer := await action_approvals.check(db, run, key, action)).go:
+                if answer.refusal:
+                    return not_run(call, answer.refusal)
+                waiting_for = answer.waiting_for
             elif effect is None:
+                # Same transaction as the approval's use: either both are recorded or neither.
                 effect = RunEffect(run_id=run.id, call_key=key, tool=call["name"], read_only=read_only,
-                                   arguments=call["args"], lease_token=self.lease.token)
+                                   arguments=redact(call["args"]), lease_token=self.lease.token)
                 db.add(effect)
                 await db.flush()
             elif effect.status == "resolved":
@@ -203,13 +238,27 @@ class DurableTurn(TurnRun):
             else:
                 unknown = effect.tool
                 self._mark_unknown(db, run, effect)
-            if not unknown:
+            if not unknown and not waiting_for:
                 store.add_event(db, run, "tool_start",
                                 {"effect_id": effect.id, "tool": effect.tool, "read_only": read_only},
-                                json.dumps(call["args"], default=str)[:_MAX_EVENT_CHARS])
+                                json.dumps(redact(call["args"]), default=str)[:_MAX_EVENT_CHARS])
         if unknown:
             raise self._stop(OutcomeUnknown(f"'{unknown}' was interrupted and may already have taken effect"))
+        if waiting_for:
+            await self._park(waiting_for)
         return None
+
+    async def _park(self, approval_id: str) -> None:
+        """Stop the run to wait for a person, once the step's other tools have ended.
+
+        Their results are saved as effects, so they aren't repeated when the run goes on.
+        """
+        self._parked.add(approval_id)
+        while self._open > len(self._parked) and not self.problem and not self.stopping:
+            await asyncio.sleep(0.02)
+        if self.stopping:
+            raise self._stop(RunStopped(self.stopping))
+        raise self._stop(self.problem or NeedsApproval(self._parked))
 
     async def _left_open(self, db: Any, run: Any) -> RunEffect | None:
         """An action that an earlier executor started and nobody knows the end of."""
@@ -238,7 +287,7 @@ class DurableTurn(TurnRun):
                 effect.status, effect.result = status, result
                 store.add_event(db, run, "tool_end",
                                 {"effect_id": effect.id, "tool": effect.tool, "status": status},
-                                _text((result or {}).get("content", ""))[:_MAX_EVENT_CHARS])
+                                redact_text(_text((result or {}).get("content", "")))[:_MAX_EVENT_CHARS])
 
         try:
             # The tool has acted: a cancel arriving now must not lose the record.

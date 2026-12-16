@@ -47,7 +47,7 @@ A module-level dict with the following keys:
 | `icon` | `str` | `"puzzle"` | Lucide icon name for the UI (e.g., `"bar-chart-3"`, `"wallet"`, `"send"`). See https://lucide.dev/icons for options. |
 | `version` | `str` | `""` | Semver version string displayed in the UI. |
 | `author` | `str` | `""` | Author name or organization. |
-| `is_dangerous` | `bool` | `False` | If `True`, all tools in this extension are marked as dangerous (requires human approval when agent's `auto_approve_below` threshold is set). Set this for extensions that perform write operations (place orders, send messages, delete data). |
+| `is_dangerous` | `bool` | `False` | If `True`, all tools in this extension are marked as dangerous (shown as a warning). What needs approval is decided in `app/core/action_policy.py`: a tool that isn't listed there needs Touch ID. Set this for extensions that perform write operations (place orders, send messages, delete data). |
 
 ### Example manifest
 

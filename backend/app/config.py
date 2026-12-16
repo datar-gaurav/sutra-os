@@ -244,6 +244,11 @@ class Settings(BaseSettings):
     # More tools that only read (see app/core/read_only_tools.py), comma-separated.
     read_only_tools: str = ""
 
+    # ── Approval of actions (S3, app/core/action_policy.py) ────────────────
+    # off, audit (log what would need approval) or enforce. New workflows, jobs, triggers
+    # and goals and background runs are always enforced. An unknown value means enforce.
+    tool_gate_mode: str = "audit"
+
     # ── Durable runs (S2B, app/core/runs) ──────────────────────────────────
     runs_api_enabled: bool = False          # /api/runs; chat is the same either way
     runs_lease_seconds: int = 30            # a crashed executor's runs continue after this

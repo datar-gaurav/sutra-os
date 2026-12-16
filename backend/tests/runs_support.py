@@ -110,6 +110,9 @@ async def _program(mode, url, log):
     }.get(mode)
     patch(setattr, log, hooks)
     sys_settings._overrides.update(json.loads(os.environ.get("RUN_SETTINGS", "{}")))
+    if listed := os.environ.get("TEST_LISTED"):  # the class the test gave a tool
+        from app.core import action_policy
+        action_policy._LISTED.update(dict([listed.split("=")]))
 
     begin, finish = turn_module.DurableTurn._begin, turn_module.DurableTurn._finish
     if mode == "before_intent":

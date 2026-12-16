@@ -98,6 +98,11 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "description": "Comma-separated tool ids that only read, such as MCP tools",
     },
 
+    "tool_gate_mode": {
+        "type": "str", "group": "Tools", "label": "Approval of Actions",
+        "description": "'off', 'audit' (only log what would need approval) or 'enforce'. New automations are always enforced",
+    },
+
     # ── Durable runs ────────────────────────────────────────────────────────
     "runs_lease_seconds": {
         "type": "int", "group": "Durable Runs", "label": "Executor Lease (s)",

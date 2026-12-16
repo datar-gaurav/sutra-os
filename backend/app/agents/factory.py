@@ -34,6 +34,7 @@ from app.core.execution_profile import (
 )
 from app.core.llm_registry import llm_registry
 from app.core.token_guard import get_context_limit, trim_messages_to_fit
+from app.core.turn_run import TurnRun
 from app.skills.loader import LoadedSkill
 from app.tools.registry import get_tools_by_ids
 
@@ -253,7 +254,8 @@ def build_executor_for_turn(
 
     return create_react_agent(
         model=llm,
-        tools=ToolNode(tools, awrap_tool_call=tool_hook) if tools and tool_hook else tools,
+        # Never without a hook: it is where actions are checked.
+        tools=ToolNode(tools, awrap_tool_call=tool_hook or TurnRun().tool_call) if tools else tools,
         prompt=trimming_prompt,
         checkpointer=checkpointer,
     )

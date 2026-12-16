@@ -54,7 +54,6 @@ export default function NewAgentPage() {
     const [enabledTools, setEnabledTools] = useState<string[]>([]);
     const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
     const [folderId, setFolderId] = useState<string>("");
-    const [autoApproveBelow, setAutoApproveBelow] = useState("");
     const [maxToolCallsPerRun, setMaxToolCallsPerRun] = useState(0);
     const [maxTokensPerDay, setMaxTokensPerDay] = useState(0);
     const [telegramEnabled, setTelegramEnabled] = useState(false);
@@ -194,7 +193,6 @@ export default function NewAgentPage() {
                 fallback_model: fallbackModel || null,
                 enabled_tools: enabledTools,
                 folder_id: folderId || null,
-                auto_approve_below: autoApproveBelow || null,
                 max_tool_calls_per_run: maxToolCallsPerRun,
                 max_tokens_per_day: maxTokensPerDay,
                 telegram_enabled: telegramEnabled,
@@ -452,23 +450,6 @@ export default function NewAgentPage() {
                     </p>
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">
-                                Auto-Approve Threshold
-                            </label>
-                            <select
-                                value={autoApproveBelow}
-                                onChange={(e) => setAutoApproveBelow(e.target.value)}
-                                className="input"
-                            >
-                                <option value="">None (all require approval)</option>
-                                <option value="low">Low risk actions</option>
-                                <option value="medium">Medium & below</option>
-                            </select>
-                            <p className="text-xs text-gray-400 mt-1">
-                                Actions at or below this risk level skip human approval
-                            </p>
-                        </div>
                         <div>
                             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">
                                 Max Tool Calls / Run

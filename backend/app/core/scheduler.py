@@ -5,6 +5,7 @@ from apscheduler.triggers.cron import CronTrigger
 import httpx
 import pytz
 from sqlalchemy import select
+from app.core.action_policy import enforced_scope
 from app.core.execution_profile import agents_are_private, is_local_url, is_private, profile_scope
 from app.core.priority import background_task
 from app.core.scheduled_jobs import Scheduler, needs_network, stays_local
@@ -18,7 +19,8 @@ scheduler = Scheduler()
 
 @stays_local
 @background_task
-async def execute_workflow(workflow_id: str, initial_input: str = ""):
+async def execute_workflow(workflow_id: str, initial_input: str = "", resume: list[dict] | None = None):
+    """``resume``: go on from an approved gate; see app/core/workflow_engine.py."""
     print(f"Executing workflow {workflow_id}")
     async with async_session_factory() as db:
         workflow = await db.get(Workflow, workflow_id)
@@ -43,6 +45,7 @@ async def execute_workflow(workflow_id: str, initial_input: str = ""):
             workflow_id,
             initial_input=initial_input,
             progress_callback=_flush_progress,
+            resume=resume,
         )
     except Exception as e:
         result = {"status": "failed", "logs": [{"type": "error", "message": str(e)}], "results": {}, "final_output": ""}
@@ -107,11 +110,12 @@ async def execute_job(job_id: str):
                     )
                     final_message = summary_header + job.prompt_text + summary_footer
                     
-                    result = await orchestrator.route_message(
-                        agent_id=job.target_id,
-                        message=final_message,
-                        chat_history=[]
-                    )
+                    with enforced_scope(job.enforce_approvals):
+                        result = await orchestrator.route_message(
+                            agent_id=job.target_id,
+                            message=final_message,
+                            chat_history=[]
+                        )
                     output_text = result.get("output", "")
                     if result.get("error"):
                         job.last_run_status = "failed"
@@ -119,7 +123,8 @@ async def execute_job(job_id: str):
                         job.last_run_status = "success"
             elif job.execution_type == "workflow":
                 if job.target_id:
-                    await execute_workflow(job.target_id)
+                    with enforced_scope(job.enforce_approvals):
+                        await execute_workflow(job.target_id)
                     job.last_run_status = "success"
             elif job.execution_type == "n8n_workflow":
                 if job.n8n_webhook_url and is_private() and not is_local_url(job.n8n_webhook_url):
@@ -317,17 +322,19 @@ async def _execute_job_core(job_id: str) -> dict:
                     "ONLY PROVIDE THE SUMMARY REQUESTED ABOVE. SYSTEM PROMPT STRUCTURE RULES ARE SUSPENDED FOR THIS MESSAGE."
                 )
                 final_message = summary_header + job.prompt_text + summary_footer
-                result = await orchestrator.route_message(
-                    agent_id=job.target_id,
-                    message=final_message,
-                    chat_history=[]
-                )
+                with enforced_scope(job.enforce_approvals):
+                    result = await orchestrator.route_message(
+                        agent_id=job.target_id,
+                        message=final_message,
+                        chat_history=[]
+                    )
                 output_text = result.get("output", "")
                 if result.get("error"):
                     return {"status": "failed", "error": result.get("error"), "output": output_text}
         elif job.execution_type == "workflow":
             if job.target_id:
-                await execute_workflow(job.target_id)
+                with enforced_scope(job.enforce_approvals):
+                    await execute_workflow(job.target_id)
         elif job.execution_type == "n8n_workflow":
             if job.n8n_webhook_url and is_private() and not is_local_url(job.n8n_webhook_url):
                 return {"status": "failed", "error": "Not sent: private_local allows local URLs only."}

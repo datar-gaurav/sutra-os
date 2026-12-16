@@ -36,7 +36,7 @@ async def key(env, monkeypatch):  # noqa: F811
 
     async def use(token=KEY):
         async with env.db() as db:
-            return (await security._authenticate_api_key(token, db)).id
+            return (await security._authenticate_api_key(token, db))[0].id
 
     async def change(model, **values):
         async with env.db() as db:

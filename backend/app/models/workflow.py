@@ -15,6 +15,8 @@ class Workflow(Base):
     schedule_interval = Column(Integer, nullable=True)  # Minutes
     schedule_start_time = Column(DateTime, nullable=True)
     is_active = Column(Boolean, default=True)
+    # Actions of its agents need approval. Rows from before S3 have false (db_migrations.py).
+    enforce_approvals = Column(Boolean, nullable=False, default=True)
     
     last_run_at = Column(DateTime, nullable=True)
     last_run_status = Column(String, nullable=True) # 'running', 'success', 'failed'

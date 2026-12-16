@@ -1470,6 +1470,47 @@ export const mcpServersApi = {
         apiFetch<{ message: string; status: string }>(`/api/mcp-servers/${id}/stop`, { method: "POST" }),
 };
 
+// ─── Approval of single actions (backend/app/core/action_approvals.py) ───────
+
+export interface ActionApproval {
+    id: string;
+    run_id: string;
+    agent_id: string;
+    tool: string;
+    kind: string;
+    touch_id: boolean;
+    target: string | null;
+    arguments: Record<string, unknown> | null;
+    arguments_hidden: boolean;
+    already_used: string[];
+    digest: string;
+    expires_at: string;
+    created_at: string;
+}
+
+export interface ApprovalDevice {
+    id: string;
+    name: string;
+    status: "pending" | "active" | "revoked";
+    last_used_at: string | null;
+}
+
+export const actionApprovalsApi = {
+    list: () => apiFetch<ActionApproval[]>("/api/action-approvals/"),
+    // The digest of what was on screen, so nothing else can be approved.
+    decide: (shown: ActionApproval, approve: boolean) =>
+        apiFetch<ActionApproval>(`/api/action-approvals/${shown.id}/decide`, {
+            method: "POST", body: JSON.stringify({ approve, digest: shown.digest }),
+        }),
+    devices: () => apiFetch<ApprovalDevice[]>("/api/action-approvals/devices"),
+    confirmDevice: (id: string, code: string) =>
+        apiFetch<ApprovalDevice>(`/api/action-approvals/devices/${id}/confirm`, {
+            method: "POST", body: JSON.stringify({ code }),
+        }),
+    removeDevice: (id: string) =>
+        apiFetch<ApprovalDevice>(`/api/action-approvals/devices/${id}`, { method: "DELETE" }),
+};
+
 // ─── Approval Request Types & API ────────────────────────────────────────────
 
 export type ApprovalCategory = "financial" | "external" | "destructive" | "strategic" | "general";
@@ -2461,6 +2502,7 @@ export interface ApiKey {
     name: string;
     key_prefix: string;
     is_active: boolean;
+    can_approve: boolean;  // a person decides on the screen that uses this key
     last_used_at: string | null;
     expires_at: string | null;
     created_at: string;
@@ -2476,6 +2518,8 @@ export const apiKeysApi = {
         apiFetch<ApiKeyCreated>("/api/auth/api-keys", { method: "POST", body: JSON.stringify(data) }),
     revoke: (id: string) =>
         apiFetch<void>(`/api/auth/api-keys/${id}`, { method: "DELETE" }),
+    setCanApprove: (id: string, can_approve: boolean) =>
+        apiFetch<ApiKey>(`/api/auth/api-keys/${id}`, { method: "PATCH", body: JSON.stringify({ can_approve }) }),
 };
 
 

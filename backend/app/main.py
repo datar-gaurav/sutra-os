@@ -12,7 +12,7 @@ from slowapi.errors import RateLimitExceeded
 
 from app.core.execution_profile import PrivacyViolation
 from app.api.routes import agents, auth, chat, llms, memory, system, tools, workflows, jobs, mcp_servers, monitor
-from app.api.routes import approvals, audit, councils, discussions, traces, tasks, roles, teams
+from app.api.routes import action_approvals, approvals, audit, councils, discussions, traces, tasks, roles, teams
 from app.api.routes import goals, triggers, financials
 from app.api.routes import batch_jobs as batch_jobs_routes
 from app.api.routes import knowledge
@@ -53,6 +53,7 @@ from app.models.base import Base
 import app.models.audit   # ensure AuditLog table is registered  # noqa: F401
 import app.models.job  # ensure Job table is registered with Base.metadata  # noqa: F401
 import app.models.mcp_server  # ensure MCPServer table is registered  # noqa: F401
+import app.models.action_approval  # ensure action approval tables are registered  # noqa: F401
 import app.models.agent_run  # ensure durable run tables are registered  # noqa: F401
 import app.models.trace   # ensure ExecutionTrace table is registered  # noqa: F401
 import app.models.user  # ensure User table is registered  # noqa: F401
@@ -994,6 +995,7 @@ app.include_router(audit.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(tasks.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(discussions.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(councils.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(action_approvals.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(approvals.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(roles.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(teams.router, prefix="/api", dependencies=_auth_dep)

@@ -2,7 +2,7 @@
 
 from enum import Enum
 
-from sqlalchemy import JSON, ForeignKey, String, Text
+from sqlalchemy import JSON, Boolean, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, TimestampMixin, generate_uuid
@@ -35,6 +35,8 @@ class AgentGoal(Base, TimestampMixin):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default=GoalStatus.active.value)
     priority: Mapped[str] = mapped_column(String(20), nullable=False, default=GoalPriority.medium.value)
+    # Actions taken in check-ins need approval. Rows from before S3 have false (db_migrations.py).
+    enforce_approvals: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     deadline: Mapped[str | None] = mapped_column(String(30), nullable=True)  # ISO date string
     success_criteria: Mapped[str | None] = mapped_column(Text, nullable=True)
     progress_notes: Mapped[list] = mapped_column(

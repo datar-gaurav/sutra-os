@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
+from app.core import action_approvals, action_policy
 from app.core.agent_manager import agent_manager
 from app.core.execution_profile import (
     agent_is_private,
@@ -23,8 +24,9 @@ from app.core.execution_profile import (
 )
 from app.core.orchestrator import orchestrator
 from app.core.priority import background_scope
+from app.core.redact import redact_text
 from app.core.runs import conversation, store
-from app.core.runs.turn import DurableTurn, NotDurable, OutcomeUnknown, RunStopped
+from app.core.runs.turn import DurableTurn, NeedsApproval, NotDurable, OutcomeUnknown, RunStopped
 from app.core.thinking import VOICE, request_kind
 from app.models.agent_run import AgentRun, RunEvent
 from app.models.user import User
@@ -167,6 +169,8 @@ class RunExecutor:
         while True:
             try:
                 self._wake.clear()
+                if await action_approvals.expire():
+                    continue
                 if await self.claim_one():
                     continue
                 if self._purged_at is None or time.time() - self._purged_at > _PURGE_EVERY_SECONDS:
@@ -286,7 +290,10 @@ class RunExecutor:
             return reply.text if reply.text.strip() else done
         request = run.request or {}
         voice = request_kind(VOICE) if request.get("input_mode") == "voice" else nullcontext()
-        with (background_scope() if run.background else nullcontext()), voice, profile_scope(private), \
+        origin = (action_policy.AUTONOMOUS if run.background else
+                  action_policy.SPOKEN if request.get("input_mode") == "voice" else action_policy.TYPED)
+        with action_policy.origin_scope(origin), action_policy.enforced_scope(run.enforced), \
+                (background_scope() if run.background else nullcontext()), voice, profile_scope(private), \
                 (capability_limit(limit) if limit is not None else nullcontext()), \
                 tool_limit([] if request.get("tentative") else
                            turn_allowlist(request.get("input_mode"), request.get("tool_allowlist"))):
@@ -371,6 +378,8 @@ class RunExecutor:
             status = "queued"
         elif isinstance(problem, store.LeaseLost):
             raise problem
+        elif isinstance(problem, NeedsApproval):
+            status = "waiting_approval"
         elif isinstance(problem, OutcomeUnknown):
             status, code, error = "outcome_unknown", "outcome_unknown", f"Stopped: {problem}."
         elif isinstance(problem, NotDurable):
@@ -382,9 +391,12 @@ class RunExecutor:
             status, code, error = "failed", "internal", f"The run failed ({type(problem).__name__})."
 
         text = reply.text if status != "succeeded" else drive.result()
+        text = redact_text(text) if text else text
         extract = False
         async with store.fenced(turn.lease) as (db, locked):
-            ended = status not in ("paused", "queued")
+            if status == "waiting_approval" and not await action_approvals.still_pending(db, problem.ids):
+                status = "queued"  # answered before the run had stopped
+            ended = status not in ("paused", "queued", "waiting_approval")
             if ended and locked.conversation_id and not locked.tentative:
                 await conversation.save_request(db, locked)  # a tentative run that was confirmed meanwhile
                 extract = await conversation.save_reply(db, locked, status, text, error)
@@ -394,6 +406,19 @@ class RunExecutor:
                 await conversation.forget(db, locked)
         if extract:
             await conversation.extract(run, text)
+        if status == "waiting_approval" and not run.private:
+            await _tell_telegram(run, problem.ids)
+
+
+async def _tell_telegram(run: AgentRun, ids: set[str]) -> None:
+    try:
+        from app.integrations.telegram_bot import notify_action_approval
+
+        for approval in await action_approvals.list_open(run.user_id, run.id):
+            if approval.id in ids:
+                await notify_action_approval(approval)
+    except Exception as e:
+        logger.warning("Telegram wasn't told about an approval: %s", type(e).__name__)
 
 
 run_executor = RunExecutor()
