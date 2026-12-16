@@ -188,9 +188,13 @@ async def test_start_reports_connection_failure():
 async def test_a_slow_tool_is_waited_for_and_never_hangs(monkeypatch, unused_tcp_port):
     """httpx gives up after 5 s without bytes, which used to leave the call hanging forever."""
     import uvicorn
-    from mcp.server.fastmcp import FastMCP
 
-    slow = FastMCP("slow")
+    try:
+        from mcp.server.mcpserver import MCPServer as Server  # mcp 2.x
+    except ImportError:
+        from mcp.server.fastmcp import FastMCP as Server
+
+    slow = Server("slow")
 
     @slow.tool()
     async def send() -> str:

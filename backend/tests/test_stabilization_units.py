@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+import os
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
@@ -58,8 +59,9 @@ def test_safe_defaults():
 def test_native_speech_services_default_to_loopback():
     from app.config import Settings
 
+    host = "host.docker.internal" if os.path.exists("/.dockerenv") else "127.0.0.1"  # this Mac, from a container
     for key in ("whisper_local_url", "kokoro_local_url", "xtts_local_url"):
-        assert Settings.model_fields[key].default.startswith("http://127.0.0.1:")
+        assert Settings.model_fields[key].default.startswith(f"http://{host}:")
 
 
 @pytest.mark.parametrize("message,critical", [
