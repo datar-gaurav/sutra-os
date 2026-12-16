@@ -272,7 +272,7 @@ _TOOL_CAPABILITY: dict[str, str] = {
             "search_knowledge_base", "read_file", "list_directory", "search_files", "get_system_info",
             "read_skill_file", "create_task", "update_task", "get_task", "list_tasks",
             "get_my_goals", "update_goal_progress", "request_goal_completion", "request_approval",
-            "list_playbooks", "load_playbook",
+            "list_playbooks", "load_playbook", "read_review",
         ],
         "local_search",
     ),
@@ -284,7 +284,7 @@ _TOOL_CAPABILITY: dict[str, str] = {
     **dict.fromkeys(
         [
             "run_shell_command", "write_file", "set_clipboard", "get_clipboard", "open_url",
-            "send_notification", "list_processes", "analyze_data",
+            "send_notification", "list_processes", "analyze_data", "start_review",
         ],
         "desktop_control",
     ),

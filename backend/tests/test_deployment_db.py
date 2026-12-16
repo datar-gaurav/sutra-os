@@ -21,12 +21,21 @@ from cryptography.fernet import Fernet
 BASE = os.environ.get("SUTRA_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not BASE, reason="SUTRA_TEST_DATABASE_URL not set")
 BACKEND = Path(__file__).parent.parent
+# Another address in a review of this repository, which has services of its own (scripts/review_worker).
+REDIS = os.environ["REDIS_URL"] if os.environ.get("REDIS_URL", "").startswith("unix://") else "redis://localhost:6379/13"
+BROKER = REDIS.replace("unix://", "redis+socket://")
+
+
+def _database(name):
+    """The same server, with any settings behind the name."""
+    server, _, last = BASE.rpartition("/")
+    return f"{server}/{name}" + last[len(last.partition("?")[0]):]
 
 
 async def _admin(sql):
     import asyncpg
 
-    conn = await asyncpg.connect(BASE.replace("+asyncpg", "").rsplit("/", 1)[0] + "/postgres")
+    conn = await asyncpg.connect(_database("postgres").replace("+asyncpg", ""))
     try:
         await conn.execute(sql)
     finally:
@@ -40,8 +49,8 @@ def env(tmp_path):
     yield {
         "PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "USER": os.environ.get("USER", ""),
         "PYTHONPATH": str(BACKEND), "PYTHONDONTWRITEBYTECODE": "1",
-        "DATABASE_URL": f"{BASE.rsplit('/', 1)[0]}/{name}", "REDIS_URL": "redis://localhost:6379/13",
-        "CELERY_BROKER_URL": "redis://localhost:6379/13", "CELERY_RESULT_BACKEND": "redis://localhost:6379/13",
+        "DATABASE_URL": _database(name), "REDIS_URL": REDIS,
+        "CELERY_BROKER_URL": BROKER, "CELERY_RESULT_BACKEND": BROKER,
         "SECRET_KEY": "x" * 48, "ENCRYPTION_KEY": Fernet.generate_key().decode(), "DEBUG": "false", "MLFLOW_ENABLED": "false",
         "OLLAMA_BASE_URL": "http://127.0.0.1:1", "GROQ_API_KEY": "dummy", "YOUTUBE_API_KEY": "dummy", "GOOGLE_API_KEY": "dummy",
         "CUSTOM_SKILLS_DIR": str(tmp_path), "FLEET_REPOS": "x/y", "FLEET_WORKER_TOKEN": "dummy",

@@ -67,7 +67,7 @@ _LISTED = _table(
              "browser_close browser_screenshot browser_extract_text browser_extract_data browser_record_start "
              "browser_record_stop browser_record_status runtime_scripts_add_task",
     destructive="run_shell_command write_file analyze_data gcal_delete_event gdrive_move_file manage_ollama_model "
-                "alpaca_cancel_order forge_start forge_generate_plan forge_execute_plan runtime_scripts_trigger_run "
+                "alpaca_cancel_order start_review forge_start forge_generate_plan forge_execute_plan runtime_scripts_trigger_run "
                 "smart_organizer_run_batch smart_organizer_ingest smart_organizer_triage_urgent",
     security="control_agent create_agent_from_template archive_agent create_workflow execute_workflow "
              "schedule_self cancel_trigger get_clipboard",  # a clipboard often holds a password

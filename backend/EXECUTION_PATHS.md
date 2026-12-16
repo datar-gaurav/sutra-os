@@ -50,6 +50,11 @@ as unknown and isn't repeated.
 | `core/cli_agent_executor.py` | coding agents on the command line, whose own actions can't be checked one by one | refused whenever the gate is enforced |
 | `core/evolve_service.py` | reads competitors' repositories | reads; its proposals need approval |
 
+Reviews (`core/reviews.py`) start nothing in this process. The worker in `scripts/review_worker` runs a
+commit's tests on the Mac, in a sandbox without network or access to anything but its copy. Only it knows
+the repositories and commands. A signed-in person or allowed screen starts one; an agent needs Touch ID.
+Nothing starts one by itself.
+
 ## Tool servers and browser
 
 | File | Does | Control |

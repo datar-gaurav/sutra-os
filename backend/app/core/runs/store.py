@@ -473,8 +473,9 @@ async def purge() -> dict[str, int]:
         out["runs_deleted"] = (await db.execute(
             delete(AgentRun).where(AgentRun.status.in_(FINISHED), AgentRun.finished_at < events_before, ~waiting)
         )).rowcount
-        from app.core import automations
+        from app.core import automations, reviews
 
+        await reviews.purge(db, content_before, events_before)
         out["automations_deleted"] = await automations.purge(db, content_before, events_before)
         await db.commit()
     return out

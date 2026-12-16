@@ -1546,7 +1546,7 @@ export const authorizationApi = {
 
 export interface AutomationRun {
     id: string;
-    kind: "job" | "workflow" | "trigger" | "checkin";
+    kind: "job" | "workflow" | "trigger" | "checkin" | "review";
     name: string;
     status: "queued" | "running" | "waiting" | "waiting_gate" | "succeeded" | "failed" | "cancelled" | "outcome_unknown";
     private: boolean;
@@ -1562,6 +1562,30 @@ export const automationsApi = {
     cancel: (id: string) => apiFetch<AutomationRun>(`/api/automations/${id}/cancel`, { method: "POST" }),
     settle: (id: string, effect: string, outcome: "applied" | "not_applied") => apiFetch<unknown>(
         `/api/automations/${id}/effects/${effect}/settle`, { method: "POST", body: JSON.stringify({ outcome }) }),
+};
+
+// ─── Repository reviews ──────────────────────────────────────────────────────
+
+export interface Review {
+    id: string;
+    repo: string;
+    sha: string;
+    state: "waiting" | "testing" | "tested" | "done" | "failed" | "cancelled";
+    result: "passed" | "failed" | "could_not_run" | null;
+    error: string | null;
+    created_at: string;
+    report: string | null;
+    evidence?: { command?: string[]; exit_code?: number | null; output?: string; tools?: Record<string, string> };
+}
+
+export interface ReviewRepository { name: string; sha: string; subject: string; branch: string }
+
+export const reviewsApi = {
+    list: () => apiFetch<Review[]>("/api/reviews/"),
+    get: (id: string) => apiFetch<Review>(`/api/reviews/${id}`),
+    repositories: () => apiFetch<ReviewRepository[]>("/api/reviews/repositories"),
+    start: (repo: string, sha: string) => apiFetch<Review>("/api/reviews/", { method: "POST", body: JSON.stringify({ repo, sha }) }),
+    cancel: (id: string) => apiFetch<Review>(`/api/reviews/${id}/cancel`, { method: "POST" }),
 };
 
 // ─── Approval Request Types & API ────────────────────────────────────────────

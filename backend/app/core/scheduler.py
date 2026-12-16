@@ -1119,8 +1119,11 @@ def start_scheduler():
                 id="expire_approvals",
                 replace_existing=True,
             )
-            # Scheduled check-ins — time from CHECKIN_CRON env var (America/Los_Angeles)
             from app.config import settings
+            if settings.review_enabled:
+                from app.core.reviews import sweep
+                scheduler.add_job(stays_local(sweep), trigger=IntervalTrigger(minutes=1), id="sweep_reviews", replace_existing=True)
+            # Scheduled check-ins — time from CHECKIN_CRON env var (America/Los_Angeles)
             pacific_tz = pytz.timezone("America/Los_Angeles")
             cron_parts = settings.checkin_cron.split()
             if len(cron_parts) == 5:
