@@ -32,6 +32,10 @@ class NeedsApproval(UnsafeToRetry):
         self.ids = ids
 
 
+class NotStarted(RuntimeError):
+    """A tool gave up before doing anything, so it is certain that nothing happened. Says why."""
+
+
 def mark_tool_error(error: BaseException, tool: str) -> None:
     """Remember that a tool raised this, whatever library the error comes from."""
     try:
@@ -78,6 +82,8 @@ class TurnRun:
         try:
             with inside_tool():
                 return await execute(request)
+        except NotStarted as e:
+            return not_run(request.tool_call, str(e))
         except Exception as e:
             mark_tool_error(e, name)
             raise

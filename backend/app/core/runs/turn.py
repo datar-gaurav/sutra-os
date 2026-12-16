@@ -26,6 +26,7 @@ from app.core.runs import store
 from app.core.runs.checkpoints import RunSaver
 from app.core.turn_run import (
     NeedsApproval,
+    NotStarted,
     TurnRun,
     UnsafeToRetry,
     inside_tool,
@@ -176,6 +177,10 @@ class DurableTurn(TurnRun):
         try:
             with inside_tool():
                 result = await execute(request)
+        except NotStarted as e:
+            result = not_run(call, str(e))
+            await self._finish(key, "failed", {"content": result.content, "status": result.status})
+            return result
         except Exception as e:
             # A tool that fails part-way may have acted, for example a request that timed out.
             await self._finish(key, "failed" if read_only else "unknown", {"error": type(e).__name__})

@@ -262,6 +262,23 @@ async def test_no_retry_path_repeats_an_interrupted_action(env, layer):
     assert row.result.count("Done") == 0
 
 
+async def test_an_action_that_was_never_sent_isnt_an_unknown_outcome(env):
+    """Its tool server was down, and it gave up before sending anything. The model may try again."""
+    from app.core.turn_run import NotStarted
+
+    async def down():
+        del env.hooks["before_send_note"]
+        raise NotStarted("its server isn't reachable")
+
+    env.hooks["before_send_note"] = down
+    env.server.script = [[call("send_note", {"text": "x"})], [call("send_note", {"text": "x"}, "c2")], [say("Sent.")]]
+    run = await new()
+    await env.executor()
+    await until(run, "succeeded")
+    assert done(env) == ["send_note:x"]
+    assert [e.status for e in await effects(env, run)] == ["failed", "returned"]
+
+
 async def test_text_cut_off_by_a_crash_is_made_whole(env):
     """The last words before a tool were streamed but not yet stored when the process died."""
     run = await new()
