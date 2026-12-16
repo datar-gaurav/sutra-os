@@ -249,7 +249,7 @@ async def test_a_model_that_fails_doesnt_matter(web, monkeypatch):
     monkeypatch.setattr(settings, "review_agent_id", rs.AGENT)
     monkeypatch.setattr(automations.Flow, "agent", answer_nothing)
     seen = await reviewed(web, evidence("failed"))
-    assert seen["state"] == "done" and "model" not in seen["report"]
+    assert seen["state"] == "done" and "There is no explanation" in seen["report"]
 
 
 async def answer_nothing(self, *a, **k):
@@ -495,3 +495,13 @@ async def test_nothing_starts_a_review_by_itself(web):
     callers = {p.relative_to(app).as_posix() for p in app.rglob("*.py") if "reviews.start(" in p.read_text()}
     assert callers == {"api/routes/reviews.py", "tools/review_tools.py"}
 
+
+
+@pytest.mark.parametrize("says, why", [([], "empty answer"), ("It is app/invented.py.", "aren't in the evidence")])
+async def test_a_missing_explanation_is_mentioned(web, monkeypatch, says, why):
+    await rs.start_agent(web.server.url, **ANALYST)
+    monkeypatch.setattr(settings, "review_agent_id", rs.AGENT)
+    web.server.script = [[say(says or "")]] * 4
+    seen = await reviewed(web, evidence("failed"))
+    assert seen["report"].startswith("**Failed.**") and "There is no explanation" in seen["report"] and why in seen["report"]
+    assert "invented" not in seen["report"]

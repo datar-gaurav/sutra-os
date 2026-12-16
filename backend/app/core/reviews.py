@@ -298,6 +298,9 @@ async def _steps(flow: automations.Flow) -> None:
             opinion = supported(answer.text, evidence) if answer.ok else ""
             if opinion:
                 report += f"\n\nWhat {review.repo}'s tests show to a model, which can be wrong:\n\n> {opinion}"
+            else:
+                why = "it named only tests or files that aren't in the evidence" if answer.ok else answer.text
+                report += f"\n\nThere is no explanation: the model was asked, but {why}"
         else:
             report += f"\n\nThere is no explanation: {problem}"
 
