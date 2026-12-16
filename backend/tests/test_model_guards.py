@@ -76,6 +76,7 @@ async def _serve():
 @pytest.fixture
 async def env(monkeypatch):
     sent = []
+    monkeypatch.setattr("app.core.circuit_breaker._breakers", {})  # failures of one test are not the next one's
 
     @tool
     def send_note() -> str:
@@ -288,12 +289,13 @@ async def test_smart_routing_moves_on_without_repeating_the_tool(env, failure):
     assert said(chunks) == "from backup" and len(env.sent) == (1 if failure == 503 else 0)
 
 
-async def test_a_tool_that_failed_midway_is_not_run_again(env):
+@pytest.mark.parametrize("text_of_error", ["503 from mail server", "413 attachment too large"])
+async def test_a_tool_that_failed_midway_is_not_run_again(env, text_of_error):
     @tool
     def send_note() -> str:
         """Send a note."""
         env.sent.append(1)
-        raise ConnectionError("503 from mail server")  # looks retryable; the mail may be out
+        raise ConnectionError(text_of_error)  # looks retryable; the mail may be out
 
     env.mp.setattr(factory, "get_tools_by_ids", lambda ids, agent_id=None: [send_note])
     env.main.script = [[TOOL_CALL], [TOOL_CALL], [TOOL_CALL]]
@@ -370,7 +372,86 @@ async def test_background_work_is_not_starved(env):
 
 
 def test_empty_completion_counts_as_retriable_but_unsafe_does_not():
+    from app.core.model_errors import is_retriable
     from app.core.turn_run import UnsafeToRetry
 
-    assert orch_mod._is_retriable_llm_error(EmptyCompletionError("x"))
-    assert not orch_mod._is_retriable_llm_error(UnsafeToRetry("503"))
+    assert is_retriable(EmptyCompletionError("x"))
+    assert not is_retriable(UnsafeToRetry("503"))
+
+
+def _api_error(status, text="", code=None, library="openai"):
+    import importlib
+
+    import httpx
+
+    sdk = importlib.import_module(library)
+    response = httpx.Response(status, request=httpx.Request("POST", "http://model/v1"))
+    return sdk.APIStatusError(text, response=response, body={"error": {"code": code, "message": text}})
+
+
+NOT_FROM_A_MODEL = [
+    "'mcp_0bd413a4_send_note' failed", "Error code: 413", "429 rate limit", "file does not exist", "not available",
+    "503 from mail server", "quota", "attachment too large", "context_length", "timed out", "capacity 4290",
+]
+
+
+@pytest.mark.parametrize("text_of_error", NOT_FROM_A_MODEL)
+def test_text_alone_never_causes_a_retry(text_of_error):
+    """Only a model client's own error may start a turn again; any other text can say anything."""
+    from app.core.model_errors import is_rate_limited, is_retriable, is_too_large
+    from app.core.turn_run import mark_tool_error
+
+    for error in (RuntimeError(text_of_error), KeyError(text_of_error), OSError(text_of_error)):
+        assert not (is_too_large(error) or is_retriable(error) or is_rate_limited(error))
+    for status in (413, 429, 503):  # a tool can use the same libraries as the models
+        error = _api_error(status, text_of_error)
+        assert is_too_large(error) or is_retriable(error)
+        mark_tool_error(error, "mcp_0bd413a4_send_note")
+        assert not (is_too_large(error) or is_retriable(error) or is_rate_limited(error))
+
+
+@pytest.mark.parametrize("library", ["openai", "anthropic", "groq"])
+def test_model_errors_are_told_apart_by_status_and_code(library):
+    from app.core.model_errors import is_rate_limited, is_retriable, is_too_large
+
+    def kinds(status, text="", code=None):
+        e = _api_error(status, text, code, library)
+        return is_too_large(e), is_retriable(e), is_rate_limited(e)
+
+    assert kinds(413) == (True, False, False)
+    assert kinds(400, code="context_length_exceeded") == (True, False, False)
+    assert kinds(400, "request (9000 tokens) exceeds the available context size", "exceed_context_size_error")[0]
+    assert kinds(429) == (False, True, True)
+    assert kinds(503) == kinds(404) == kinds(529) == (False, True, False)
+    assert kinds(400, "Your credit balance is too low") == (False, True, False)
+    for status in (400, 401, 422):  # numbers inside other text mean nothing
+        assert kinds(status, "bad argument 'mcp_0bd413a4_x', id 4290, field 503") == (False, False, False)
+
+
+def test_google_errors_without_a_status_are_read_by_phrase():
+    from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError
+
+    from app.core.model_errors import is_rate_limited, is_retriable
+
+    busy = ChatGoogleGenerativeAIError("Error calling model 'g' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED")
+    assert is_retriable(busy) and is_rate_limited(busy)
+    assert not is_retriable(ChatGoogleGenerativeAIError("Invalid argument: id 4290503"))
+
+
+async def test_a_workflow_does_not_retry_after_an_action(env, monkeypatch):
+    from app.core import workflow_engine
+
+    async def no_wait(_s):
+        return None
+
+    class NoDb:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr("app.db.session.async_session_factory", NoDb)
+    env.main.script = [[TOOL_CALL], ["hang"]]
+    out = await workflow_engine._invoke_agent(await env.agent(), "hi", max_retries=2, timeout_seconds=2)
+    assert "Not tried again" in out and env.sent == [1]

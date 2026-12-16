@@ -135,6 +135,7 @@ async def _invoke_agent(
     """
     from app.core.orchestrator import orchestrator
     from app.core.agent_manager import agent_manager
+    from app.core.turn_run import TurnRun
     from app.db.session import async_session_factory
 
     if not agent_manager.is_running(agent_id):
@@ -142,12 +143,13 @@ async def _invoke_agent(
 
     last_error: Exception | None = None
     for attempt in range(max_retries + 1):
+        turn = TurnRun()
         try:
             # Pass a db session so purpose-based smart routing, daily budget
             # checks, and memory injection apply — same path as chat.
             async with async_session_factory() as db:
                 coro = orchestrator.route_message(
-                    agent_id=agent_id, message=prompt, db=db
+                    agent_id=agent_id, message=prompt, db=db, turn=turn
                 )
                 if timeout_seconds and timeout_seconds > 0:
                     result = await asyncio.wait_for(coro, timeout=timeout_seconds)
@@ -159,13 +161,13 @@ async def _invoke_agent(
                 f"Agent {agent_id} timed out after {timeout_seconds}s"
             )
             logger.warning(f"Agent {agent_id} timed out after {timeout_seconds}s (attempt {attempt + 1})")
-            if attempt >= max_retries:
+            if attempt >= max_retries or turn.acted:
                 break
             wait = RETRY_BACKOFF_BASE ** attempt
             await asyncio.sleep(wait)
         except Exception as e:
             last_error = e
-            if attempt < max_retries:
+            if attempt < max_retries and not turn.acted:
                 wait = RETRY_BACKOFF_BASE ** attempt
                 logger.warning(
                     f"Agent {agent_id} attempt {attempt + 1} failed: {e}. "
@@ -174,7 +176,11 @@ async def _invoke_agent(
                 await asyncio.sleep(wait)
             else:
                 logger.error(f"Agent {agent_id} failed after {attempt + 1} attempts: {e}")
+                break
 
+    if turn.acted:
+        return (f"[Error: {last_error}. Not tried again, because the agent had already used a tool "
+                "that may have taken effect]")
     return f"[Error after {max_retries + 1} attempts: {last_error}]"
 
 

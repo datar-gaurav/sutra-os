@@ -15,17 +15,46 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.core.chat_models import EmptyCompletionError
+from app.core.execution_profile import outside_limit
+from app.core.read_only_tools import is_read_only
 
 
 class UnsafeToRetry(RuntimeError):
     """Retrying could run a tool a second time."""
 
 
+def mark_tool_error(error: BaseException, tool: str) -> None:
+    """Remember that a tool raised this, whatever library the error comes from."""
+    try:
+        error.sutra_tool = tool
+    except AttributeError:
+        pass
+
+
+def refusal(call: dict) -> ToolMessage:
+    return ToolMessage(content=f"'{call['name']}' isn't allowed in this turn. It was not run.", name=call["name"],
+                       tool_call_id=call["id"], status="error")
+
+
 class TurnRun:
+    acted = False  # a tool that may have effects was started
+
     def __init__(self):
         self.saver = InMemorySaver()
         self._config = {"configurable": {"thread_id": uuid.uuid4().hex}}
         self._started = False
+
+    async def tool_call(self, request: Any, execute: Any) -> Any:
+        """Wraps each tool call; see app/core/runs/turn.py for durable runs."""
+        name = request.tool_call["name"]
+        if outside_limit(name):
+            return refusal(request.tool_call)
+        self.acted = self.acted or request.tool is not None and not is_read_only(name)
+        try:
+            return await execute(request)
+        except Exception as e:
+            mark_tool_error(e, name)
+            raise
 
     def config(self, **extra: Any) -> dict[str, Any]:
         return {**self._config, **extra}
@@ -34,6 +63,16 @@ class TurnRun:
         """Config for a run that shares nothing with the earlier attempts."""
         self._config = {"configurable": {"thread_id": uuid.uuid4().hex}}
         return self.config(**extra)
+
+    async def may_start_over(self, executor: Any) -> bool:
+        """False while a tool was interrupted: starting over could run it a second time."""
+        if not hasattr(executor, "aget_state"):
+            return True
+        return "tools" not in (await executor.aget_state(self._config)).next
+
+    async def starting_messages(self, messages: list[BaseMessage]) -> list[BaseMessage]:
+        """The turn's messages up to the user's question; a continued run returns its saved ones."""
+        return messages
 
     async def next_input(self, executor: Any, messages: list[BaseMessage]) -> dict | None:
         """What to invoke ``executor`` with: the messages, or None to continue."""
@@ -61,6 +100,14 @@ class TurnRun:
 
 def tool_names(messages: list[BaseMessage], already: int) -> list[str]:
     return list(dict.fromkeys(m.name or "a tool" for m in messages[already:] if isinstance(m, ToolMessage)))
+
+
+def message_text(message: BaseMessage) -> str:
+    """The text of one message as it was streamed, without separators."""
+    if isinstance(message.content, str):
+        return message.content
+    return "".join(b if isinstance(b, str) else b.get("text", "") if b.get("type") == "text" else ""
+                   for b in message.content)
 
 
 def reply_text(messages: list[BaseMessage], already: int) -> str:
@@ -91,4 +138,4 @@ def failure_text(error: BaseException, tools: list[str]) -> str:
     return f"{text} (already done in this turn: {', '.join(tools)})" if tools else text
 
 
-__all__ = ["EmptyCompletionError", "TurnRun", "UnsafeToRetry", "failure_text", "no_reply", "reply_text", "tool_names"]
+__all__ = ["EmptyCompletionError", "TurnRun", "UnsafeToRetry", "failure_text", "mark_tool_error", "message_text", "no_reply", "reply_text", "tool_names"]

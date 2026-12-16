@@ -47,9 +47,15 @@ _LOGIN_RE = re.compile(r"log ?in|logged in|authenticat|/login|unauthorized|\b401
 
 
 class CliAgentError(RuntimeError):
-    """A CLI agent turn failed. Messages are phrased so the orchestrator's
-    retriable-error check (``rate limit`` / ``not available`` / ``capacity``)
-    sends the turn to the next purpose slot when that makes sense."""
+    """A CLI agent turn failed.
+
+    ``unavailable``: the agent did nothing, so another model may take the turn.
+    After a tool it may have changed files, and the turn must not be repeated.
+    """
+
+    def __init__(self, message: str, unavailable: bool = False):
+        super().__init__(message)
+        self.unavailable = unavailable
 
 
 # Backwards-compatible name from the Claude-only version.
@@ -141,6 +147,7 @@ class _Run:
     tokens: int = 0
     end: dict = field(default_factory=dict)
     finished: bool = False              # the CLI reported a final result
+    acted: bool = False                 # it used a tool, so it may have changed something
 
 
 class CliAgentExecutor:
@@ -192,7 +199,7 @@ class CliAgentExecutor:
         if not url or not token:
             raise CliAgentError(
                 f"{self.label} not available: set FLEET_WORKER_URL and FLEET_WORKER_TOKEN "
-                "so Sutra can reach the host Fleet worker."
+                "so Sutra can reach the host Fleet worker.", unavailable=True,
             )
         timeout = httpx.Timeout(connect=5.0, read=float(self.timeout_sec) + 60, write=30.0, pool=5.0)
         try:
@@ -211,7 +218,8 @@ class CliAgentExecutor:
                         if resp.status_code == 404:
                             detail += (f" — the Fleet worker is too old; restart it (./start.sh) "
                                        f"to load {self.endpoint}")
-                        raise CliAgentError(f"{self.label} worker HTTP {resp.status_code}: {detail}")
+                        raise CliAgentError(f"{self.label} worker HTTP {resp.status_code}: {detail}",
+                                            unavailable=resp.status_code in (404, 429, 502, 503, 504))
                     async for line in resp.aiter_lines():
                         line = line.strip()
                         if not line:
@@ -222,7 +230,8 @@ class CliAgentExecutor:
                             logger.debug(f"[{self.provider}] non-JSON line: {line[:200]}")
         except httpx.TransportError as e:
             raise CliAgentError(
-                f"{self.label} worker not available at {url} ({type(e).__name__}: {e})"
+                f"{self.label} worker not available at {url} ({type(e).__name__}: {e})",
+                unavailable=isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)),
             ) from e
 
     async def _framed(self, messages: list[BaseMessage], run: _Run) -> AsyncIterator[dict]:
@@ -240,6 +249,7 @@ class CliAgentExecutor:
         messages = list(inputs.get("messages", []))
         run = _Run()
         async for ev in self._translate(self._framed(messages, run), run):
+            run.acted = run.acted or ev["event"] == "on_tool_start"
             yield ev
 
         reply, suffix = self._finish(run, config)
@@ -272,18 +282,20 @@ class CliAgentExecutor:
 
         if run.error:
             if _USAGE_LIMIT_RE.search(run.error):
-                raise CliAgentError(f"{self.label} rate limit (subscription usage limit): {run.error[:300]}")
+                raise CliAgentError(f"{self.label} rate limit (subscription usage limit): {run.error[:300]}", unavailable=not run.acted)
             if _LOGIN_RE.search(run.error):
-                raise CliAgentError(f"{self.label} not available: {self._login_hint()} ({run.error[:200]})")
+                raise CliAgentError(f"{self.label} not available: {self._login_hint()} ({run.error[:200]})",
+                                    unavailable=not run.acted)
             raise CliAgentError(f"{self.label} error{f' ({run.error_kind})' if run.error_kind else ''}: "
                                 f"{run.error[:400]}")
 
         if not run.finished:
             tail = end.get("stderr_tail") or "no output"
             if _USAGE_LIMIT_RE.search(tail):
-                raise CliAgentError(f"{self.label} rate limit (subscription usage limit): {tail[-300:]}")
+                raise CliAgentError(f"{self.label} rate limit (subscription usage limit): {tail[-300:]}", unavailable=not run.acted)
             if _LOGIN_RE.search(tail):
-                raise CliAgentError(f"{self.label} not available: {self._login_hint()} ({tail[-200:]})")
+                raise CliAgentError(f"{self.label} not available: {self._login_hint()} ({tail[-200:]})",
+                                    unavailable=not run.acted)
             raise CliAgentError(f"{self.label} exited {end.get('exit_code')} without a result: {tail[-400:]}")
 
         for cb in (config or {}).get("callbacks") or []:

@@ -34,6 +34,7 @@ from .job import Job
 from .memory import Memory
 from .memory_embedding import MemoryEmbedding
 from .background_job import BackgroundJob
+from .agent_run import AgentRun, RunCheckpoint, RunCheckpointWrite, RunEffect, RunEvent
 from .project import Project
 from .project_decision import ProjectDecision
 from .project_file import ProjectFile

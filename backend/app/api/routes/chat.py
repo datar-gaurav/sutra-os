@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import ChatRequest, ChatResponse
 from app.composed_agents.runner import run_once as composed_run_once
-from app.core.execution_profile import agent_is_private, profile_scope
+from app.core.execution_profile import agent_is_private, allowed_tool_ids, profile_scope, tool_limit, turn_allowlist
 from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
 from app.core.thinking import VOICE, request_kind
 from app.core.agent_manager import agent_manager
@@ -29,8 +29,26 @@ from app.models.guardrail_event import GuardrailEvent
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
-def _input_kind(payload: ChatRequest):
-    return request_kind(VOICE) if payload.input_mode == "voice" else nullcontext()
+@contextmanager
+def _turn_options(payload: ChatRequest):
+    """What the request asks of its turn: how it was entered and which tools it may call."""
+    kind = request_kind(VOICE) if payload.input_mode == "voice" else nullcontext()
+    with kind, tool_limit(turn_allowlist(payload.input_mode, payload.tool_allowlist)):
+        yield
+
+
+@router.get("/capabilities")
+async def chat_capabilities(agent_id: str):
+    """What a chat request can ask for, and how this agent runs. Lets a client refuse instead of guess."""
+    info = agent_manager.get_info(agent_id)
+    tools = allowed_tool_ids(list(info.get("enabled_tools") or []), info) if info else []
+    return {
+        "tool_allowlist": True,
+        "input_modes": ["text", "voice"],
+        "running": info is not None,
+        "private": agent_is_private(info) if info else None,
+        "tools": tools,
+    }
 
 
 async def _log_bg_error(exc: Exception, agent_id: str | None, task: str) -> None:
@@ -206,6 +224,8 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     agent = await db.get(Agent, payload.agent_id)
     if not agent:
         composed = await db.get(ComposedAgent, payload.agent_id)
+        if composed is not None and turn_allowlist(payload.input_mode, payload.tool_allowlist) is not None:
+            raise HTTPException(status_code=422, detail="Composed agents can't limit their tools")
         if composed is not None:
             return await _chat_with_composed_agent(composed, payload, db)
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -270,7 +290,7 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     current_conversation_id.set(str(conversation.id))
 
     # Route to agent (pass db for memory injection)
-    with _input_kind(payload):
+    with _turn_options(payload):
         result = await orchestrator.route_message(
             agent_id=payload.agent_id,
             message=effective_message,
@@ -384,7 +404,7 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     await db.commit()
 
     async def event_generator():
-        with _input_kind(payload):
+        with _turn_options(payload):
             async for event in _events():
                 yield event
 

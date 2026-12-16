@@ -93,6 +93,43 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "min": 1, "max": 10,
     },
 
+    "read_only_tools": {
+        "type": "str", "group": "Tools", "label": "Extra Read-Only Tools",
+        "description": "Comma-separated tool ids that only read, such as MCP tools",
+    },
+
+    # ── Durable runs ────────────────────────────────────────────────────────
+    "runs_lease_seconds": {
+        "type": "int", "group": "Durable Runs", "label": "Executor Lease (s)",
+        "description": "A run whose executor stopped responding continues elsewhere after this long",
+        "min": 5, "max": 600,
+    },
+    "runs_max_concurrent": {
+        "type": "int", "group": "Durable Runs", "label": "Runs At Once",
+        "description": "Runs executed together; at most one is a background run",
+        "min": 1, "max": 32,
+    },
+    "runs_deadline_seconds": {
+        "type": "int", "group": "Durable Runs", "label": "Default Time Limit (s)",
+        "description": "Time a run may take, not counting time spent paused",
+        "min": 10, "max": 86400,
+    },
+    "runs_cancel_grace_seconds": {
+        "type": "int", "group": "Durable Runs", "label": "Cancel Grace (s)",
+        "description": "How long a cancel waits for an action under way, so its result is known",
+        "min": 0, "max": 300,
+    },
+    "runs_content_retention_days": {
+        "type": "float", "group": "Durable Runs", "label": "Keep Private Content (days)",
+        "description": "Message text, tool arguments and results of finished runs",
+        "min": 0, "max": 3650,
+    },
+    "runs_event_retention_days": {
+        "type": "float", "group": "Durable Runs", "label": "Keep Run Metadata (days)",
+        "description": "Events without their content. Actions with an unknown outcome are kept until answered",
+        "min": 1, "max": 3650,
+    },
+
     # ── Conversation ────────────────────────────────────────────────────────
     "conversation_window_size": {
         "type": "int", "group": "Conversation", "label": "Chat Window Size",

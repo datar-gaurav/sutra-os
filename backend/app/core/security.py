@@ -1,5 +1,8 @@
 """JWT utilities, password hashing, and auth dependency."""
 
+import asyncio
+import hashlib
+import hmac
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -72,9 +75,26 @@ async def decode_refresh_token(token: str) -> dict:
     return payload
 
 
+# Keys that matched, by digest: key → the stored hash it matched. bcrypt takes about 0.2 s, and a
+# client sends its key with every request. The key's row is still read each time, so a key that is
+# revoked, expired or replaced stops working at once.
+_matched: dict[bytes, str] = {}
+
+
+async def _key_matches(token: str, key_hash: str) -> bool:
+    digest = hashlib.sha256(token.encode()).digest()
+    if hmac.compare_digest(_matched.get(digest, ""), key_hash):
+        return True
+    if not await asyncio.to_thread(bcrypt.checkpw, token.encode(), key_hash.encode()):
+        return False
+    if len(_matched) >= 1000:
+        _matched.clear()
+    _matched[digest] = key_hash
+    return True
+
+
 async def _authenticate_api_key(token: str, db: AsyncSession):
     """Authenticate a request using an sk-sutra_ API key."""
-    import bcrypt
     from datetime import datetime, timezone
     from app.models.api_key import ApiKey
     from app.models.user import User
@@ -91,7 +111,7 @@ async def _authenticate_api_key(token: str, db: AsyncSession):
     if api_key.expires_at and api_key.expires_at < datetime.now(timezone.utc):
         raise HTTPException(status_code=401, detail="API key expired")
 
-    if not bcrypt.checkpw(token.encode(), api_key.key_hash.encode()):
+    if not await _key_matches(token, api_key.key_hash):
         raise HTTPException(status_code=401, detail="Invalid API key")
 
     # Update last_used_at (best-effort, non-blocking)

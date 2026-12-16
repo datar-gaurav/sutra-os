@@ -456,6 +456,9 @@ class ChatRequest(BaseModel):
     input_mode: Literal["text", "voice"] = "text"  # spoken turns skip model thinking by default
     conversation_id: str | None = None
     purpose_override_id: str | None = None
+    # Only these tools, and only if they just read. [] = no tools; None = the agent's own.
+    # Older versions ignore this field: check GET /chat/capabilities before relying on it.
+    tool_allowlist: list[str] | None = None
 
     @field_validator("message")
     @classmethod

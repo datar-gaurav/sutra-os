@@ -39,6 +39,9 @@ _network_granted: contextvars.ContextVar[bool] = contextvars.ContextVar("network
 # Capabilities held by every private agent up the call chain; None = no limit.
 _ceiling: contextvars.ContextVar[frozenset[str] | None] = contextvars.ContextVar("capability_ceiling", default=None)
 
+# Tools a turn may call, whatever its agent has; None = no limit.
+_tool_limit: contextvars.ContextVar[frozenset[str] | None] = contextvars.ContextVar("tool_limit", default=None)
+
 # Outbound attempts refused since start, by enforcement point.
 blocked_counts: dict[str, int] = {}
 
@@ -101,6 +104,21 @@ def profile_scope(private: bool, agent_config: dict[str, Any] | None = None):
                 # An abandoned stream can be closed from another task's context,
                 # where there is nothing to restore.
                 pass
+
+
+def held_capabilities(agent_config: dict[str, Any]) -> list[str]:
+    return sorted(c for c in CAPABILITIES if capability_granted(agent_config, c))
+
+
+@contextmanager
+def capability_limit(capabilities: list[str]):
+    """Limit a block to these capabilities, on top of any limit already set."""
+    current = _ceiling.get()
+    token = _ceiling.set(frozenset(capabilities) if current is None else current & frozenset(capabilities))
+    try:
+        yield
+    finally:
+        _ceiling.reset(token)
 
 
 async def agents_are_private(db: Any, agent_ids: Any = None) -> bool:
@@ -263,8 +281,46 @@ def capability_granted(agent_config: dict[str, Any], capability: str) -> bool:
     return True
 
 
+@contextmanager
+def tool_limit(allowlist: list[str] | None):
+    """Let a block call only these tools, and of those only ones that just read.
+
+    None means no limit. An empty list means no tools at all.
+    """
+    if allowlist is None:
+        yield
+        return
+    from app.core.read_only_tools import is_read_only
+
+    current, wanted = _tool_limit.get(), frozenset(t for t in allowlist if is_read_only(t))
+    token = _tool_limit.set(wanted if current is None else current & wanted)
+    try:
+        yield
+    finally:
+        try:
+            _tool_limit.reset(token)
+        except ValueError:
+            pass  # an abandoned stream closed from another task
+
+
+def tools_limited() -> bool:
+    return _tool_limit.get() is not None
+
+
+def turn_allowlist(input_mode: str | None, allowlist: list[str] | None) -> list[str] | None:
+    """The tools a request may use. A spoken request that names none gets none, not all."""
+    return [] if allowlist is None and input_mode == "voice" else allowlist
+
+
+def outside_limit(tool: str) -> bool:
+    """Checked again when a tool is called, whatever the model was offered."""
+    limit = _tool_limit.get()
+    return limit is not None and tool not in limit
+
+
 def allowed_tool_ids(tool_ids: list[str], agent_config: dict[str, Any]) -> list[str]:
-    kept = [t for t in tool_ids if capability_granted(agent_config, tool_capability(t))]
+    limit = _tool_limit.get()
+    kept = [t for t in tool_ids if (limit is None or t in limit) and capability_granted(agent_config, tool_capability(t))]
     if len(kept) < len(tool_ids):
         logger.info(
             "Agent %s: tools withheld by capability: %s",

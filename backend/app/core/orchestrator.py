@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -15,6 +16,7 @@ from app.core.execution_profile import (
     capability_granted,
     profile_scope,
     require_local_model,
+    tools_limited,
     tracing_refusal,
 )
 from app.core.priority import priority_gate
@@ -22,6 +24,7 @@ from app.core.agent_manager import agent_manager
 from app.core.callbacks import UsageCallbackHandler
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
 from app.core.prompt_cache import prompt_cache
+from app.core.model_errors import is_retriable, is_too_large
 from app.core.retry import RetryConfig, retry_with_backoff
 from app.core.turn_run import (
     EmptyCompletionError,
@@ -61,42 +64,6 @@ def _extract_text(content) -> str:
     return str(content) if content else ""
 
 
-# Error patterns that should trigger automatic fallback to the next priority model
-_RETRIABLE_PATTERNS = [
-    "429",
-    "rate limit",
-    "rate_limit",
-    "quota",
-    "resource_exhausted",
-    "too many requests",
-    "model_not_found",
-    "model not found",
-    "model_decommissioned",
-    "deprecated",
-    "does not exist",
-    "not available",
-    "insufficient_quota",
-    "billing",
-    "overloaded",
-    "502",
-    "503",
-    "504",
-    "timed out",
-    "connection error",
-    "capacity",
-]
-
-
-def _is_retriable_llm_error(error: Exception) -> bool:
-    """Check if an LLM error should trigger fallback to the next priority model."""
-    if isinstance(error, UnsafeToRetry):
-        return False
-    if isinstance(error, (EmptyCompletionError, TimeoutError)):
-        return True
-    error_str = str(error).lower()
-    return any(p in error_str for p in _RETRIABLE_PATTERNS)
-
-
 def _get_llm_retry() -> RetryConfig:
     """Build retry config from runtime settings."""
     from app.core.system_settings import sys_settings
@@ -105,6 +72,21 @@ def _get_llm_retry() -> RetryConfig:
         base_delay=sys_settings.get("llm_retry_base_delay"),
         max_delay=sys_settings.get("llm_retry_max_delay"),
     )
+
+
+def _turn_hint() -> str:
+    """What the model has to know about how this turn was asked."""
+    from app.core.thinking import VOICE, current_kind
+
+    hints = []
+    if current_kind(False) == VOICE:
+        hints.append("The user is speaking and your answer is read aloud: use a few short plain sentences, "
+                     "no lists, headings or markup.")
+    if tools_limited():
+        hints.append("In this conversation you can't send, save, create, change or delete anything. If asked to, "
+                     "say that you can't do it here and that it needs a new typed conversation. "
+                     "Never say that you did it.")
+    return "\n".join(hints)
 
 
 async def _fetch_memory_context(agent_id: str, query: str, db: AsyncSession) -> str:
@@ -256,6 +238,7 @@ class Orchestrator:
         purpose_override_id: str | None = None,
         loaded_skills: list | None = None,
         checkpointer: Any | None = None,
+        tool_hook: Any | None = None,
     ) -> tuple[Any, str | None, str | None, int]:
         """Resolve executor for this turn — wraps the agent's shell with the
         skill overlay routed for this message.
@@ -286,6 +269,8 @@ class Orchestrator:
 
             from app.core.cli_agent_executor import CLI_PROVIDERS, build_cli_executor
 
+            if provider in CLI_PROVIDERS and tools_limited():
+                raise RuntimeError("This turn may only use listed tools, which a command-line agent can't promise.")
             if provider in CLI_PROVIDERS:
                 # Subscription-backed agent: the whole turn runs in the Claude
                 # Code / Codex CLI on the host, not in a LangGraph ReAct graph.
@@ -307,6 +292,7 @@ class Orchestrator:
                 llm_override=llm,
                 provider_override=provider,
                 checkpointer=checkpointer,
+                tool_hook=tool_hook,
             )
             return executor, provider, model, refresh_hours
 
@@ -315,7 +301,9 @@ class Orchestrator:
             # Covers an agent whose endpoint was moved off this machine, or whose
             # profile was tightened, after its model client was built.
             require_local_model(info.get("llm_provider", ""), info.get("llm_model", ""))
-        executor = build_executor_for_turn(shell, loaded_skills=loaded_skills, checkpointer=checkpointer)
+        executor = build_executor_for_turn(
+            shell, loaded_skills=loaded_skills, checkpointer=checkpointer, tool_hook=tool_hook,
+        )
         return executor, None, None, 24
 
     async def _route_skills(
@@ -375,6 +363,7 @@ class Orchestrator:
         db: AsyncSession | None = None,
         purpose_override_id: str | None = None,
         reply_channel: str | None = None,
+        turn: TurnRun | None = None,
     ) -> dict[str, Any]:
         """Route a message to a specific agent and return the response.
 
@@ -394,7 +383,7 @@ class Orchestrator:
                 return {"output": refusal, "error": True}
             with priority_gate.turn():
                 return await self._route_message_impl(
-                    agent_id, message, chat_history, db, purpose_override_id=purpose_override_id,
+                    agent_id, message, chat_history, db, purpose_override_id=purpose_override_id, turn=turn,
                 )
 
     async def _route_message_impl(
@@ -404,6 +393,7 @@ class Orchestrator:
         chat_history: list[dict] | None = None,
         db: AsyncSession | None = None,
         purpose_override_id: str | None = None,
+        turn: TurnRun | None = None,
     ) -> dict[str, Any]:
         info = agent_manager.get_info(agent_id)
         if not info:
@@ -436,7 +426,7 @@ class Orchestrator:
         excluded_models: set[tuple[str, str]] = set()
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
-        run = TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
+        run = turn or TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
 
         for attempt in range(max_fallback_attempts):
             try:
@@ -447,6 +437,7 @@ class Orchestrator:
                         purpose_override_id=purpose_override_id,
                         loaded_skills=loaded_skills,
                         checkpointer=run.saver,
+                        tool_hook=run.tool_call,
                     )
                 )
             except RuntimeError as e:
@@ -615,7 +606,7 @@ class Orchestrator:
                     return {"output": output, "intermediate_steps": []}
 
                 # Auto-fallback for retriable LLM errors (rate limit, model not found, etc.)
-                if routed_provider and routed_model and _is_retriable_llm_error(e):
+                if routed_provider and routed_model and is_retriable(e):
                     logger.warning(
                         f"Retriable error on {routed_provider}/{routed_model}: {e} — "
                         f"falling back to next model (attempt {attempt + 1})"
@@ -625,9 +616,7 @@ class Orchestrator:
                     continue
 
                 # Catch 413 / context-too-large and retry with aggressively trimmed context
-                if not tools_done and (
-                    "413" in error_str or "too large" in error_str or "context_length" in error_str
-                ):
+                if not tools_done and is_too_large(e) and await run.may_start_over(executor):
                     logger.warning(f"Payload too large for agent {agent_id}, retrying with emergency trim")
                     try:
                         trimmed = emergency_trim(messages)
@@ -682,8 +671,12 @@ class Orchestrator:
         chat_history: list[dict] | None = None,
         db: AsyncSession | None = None,
         purpose_override_id: str | None = None,
+        turn: TurnRun | None = None,
     ):
-        """Stream a response from an agent, yielding chunks."""
+        """Stream a response from an agent, yielding chunks.
+
+        ``turn`` carries the state of a durable run (app/core/runs).
+        """
         info = agent_manager.get_info(agent_id) or {}
         with profile_scope(agent_is_private(info), info):
             refusal = tracing_refusal()
@@ -692,7 +685,7 @@ class Orchestrator:
                 return
             with priority_gate.turn():
                 async for chunk in self._traced_stream(
-                    agent_id, message, chat_history, db, purpose_override_id,
+                    agent_id, message, chat_history, db, purpose_override_id, turn,
                 ):
                     yield chunk
 
@@ -703,6 +696,7 @@ class Orchestrator:
         chat_history: list[dict] | None,
         db: AsyncSession | None,
         purpose_override_id: str | None,
+        turn: TurnRun | None = None,
     ):
         with span(
             "orchestrator.chat_turn",
@@ -713,7 +707,7 @@ class Orchestrator:
             log_text("user_message.txt", message)
             async for chunk in self._stream_message_impl(
                 agent_id, message, chat_history, db, root_span,
-                purpose_override_id=purpose_override_id,
+                purpose_override_id=purpose_override_id, turn=turn,
             ):
                 yield chunk
 
@@ -725,6 +719,7 @@ class Orchestrator:
         db: AsyncSession | None = None,
         root_span: Any = None,
         purpose_override_id: str | None = None,
+        turn: TurnRun | None = None,
     ):
         """Inner streaming logic. Wrapped by ``stream_message`` for tracing."""
         info = agent_manager.get_info(agent_id)
@@ -749,6 +744,8 @@ class Orchestrator:
 
         # Pre-request token guard
         messages, estimated_input_tokens = self._guard_token_limit(messages, agent_id)
+        run = turn or TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
+        messages = await run.starting_messages(messages)
 
         # Resolve executor (smart routing or legacy) with automatic fallback
         routed_provider = None
@@ -757,7 +754,6 @@ class Orchestrator:
         excluded_models: set[tuple[str, str]] = set()
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
-        run = TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
         tool_calls: list[dict] = []
 
         for attempt in range(max_fallback_attempts):
@@ -769,6 +765,7 @@ class Orchestrator:
                         purpose_override_id=purpose_override_id,
                         loaded_skills=loaded_skills,
                         checkpointer=run.saver,
+                        tool_hook=run.tool_call,
                     )
                 )
             except RuntimeError as e:
@@ -943,7 +940,7 @@ class Orchestrator:
                     return
 
                 # Auto-fallback for retriable LLM errors (rate limit, model not found, etc.)
-                if routed_provider and routed_model and _is_retriable_llm_error(e):
+                if routed_provider and routed_model and is_retriable(e):
                     logger.warning(
                         f"Retriable error on {routed_provider}/{routed_model}: {e} — "
                         f"falling back to next model (attempt {attempt + 1})"
@@ -956,9 +953,7 @@ class Orchestrator:
                     continue
 
                 # Catch 413 / context-too-large and retry with aggressively trimmed context
-                if not tools_done and (
-                    "413" in error_str or "too large" in error_str or "context_length" in error_str
-                ):
+                if not tools_done and is_too_large(e) and await run.may_start_over(executor):
                     logger.warning(f"Payload too large for agent {agent_id} (stream), retrying with emergency trim")
                     try:
                         trimmed = emergency_trim(messages)
@@ -1087,6 +1082,9 @@ class Orchestrator:
                 history.append(HumanMessage(content=msg["content"]))
             elif msg["role"] == "assistant":
                 history.append(AIMessage(content=msg["content"]))
+
+        if turn_hint := _turn_hint():
+            mention_hint = "\n\n".join(filter(None, (mention_hint, turn_hint)))
 
         layout = getattr(settings, "prompt_cache_layout", "stable")
         if layout == "legacy":

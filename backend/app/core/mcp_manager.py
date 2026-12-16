@@ -27,6 +27,9 @@ def _input_schema(tool: Any) -> Dict[str, Any]:
         schema = getattr(tool, "inputSchema", None)
     return schema or {}
 
+_TOOL_TIMEOUT_SECONDS = 300
+
+
 class MCPManager:
     """Manages connections to MCP servers and tool discovery."""
 
@@ -110,7 +113,10 @@ class MCPManager:
             if server.transport_type in ["streamable_http", "streamable-http"]:
                 # Use official Streamable HTTP client
                 # We need a client with the right headers
-                async with httpx.AsyncClient(headers=server.headers) as http_client:
+                # httpx's own limit is 5 s between bytes. A tool that took longer lost its
+                # answer, and the library then waited for it forever.
+                timeout = httpx.Timeout(30, read=_TOOL_TIMEOUT_SECONDS + 30)
+                async with httpx.AsyncClient(headers=server.headers, timeout=timeout) as http_client:
                     # mcp 1.x yields (read, write, get_session_id); 2.x yields (read, write)
                     async with streamable_http_client(url=server.url, http_client=http_client) as streams:
                         read, write = streams[0], streams[1]
@@ -193,7 +199,12 @@ class MCPManager:
             raise Exception(f"MCP Server {server_id} is not connected.")
         
         # Ensure arguments are NOT nested if they are already top-level
-        result = await session.call_tool(tool_name, arguments)
+        try:
+            result = await asyncio.wait_for(session.call_tool(tool_name, arguments), _TOOL_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise TimeoutError(
+                f"MCP tool {tool_name} gave no answer in {_TOOL_TIMEOUT_SECONDS} s; it may still have taken effect"
+            ) from None
         return result.content
 
     def get_all_mcp_tools_metadata(self) -> List[Dict[str, Any]]:
@@ -215,7 +226,7 @@ class MCPManager:
     def server_location(self, tool_id: str) -> tuple[Optional[str], Optional[str]]:
         """(transport, url) of the server behind an MCP tool id; (None, None) if unknown."""
         short_id = tool_id.split("_", 2)[1] if tool_id.count("_") >= 2 else ""
-        server = next((s for sid, s in self._servers.items() if short_id and sid.startswith(short_id)), None)
+        server = next((s for sid, s in self._servers.items() if sid[:8] == short_id), None)
         return (server.transport_type, server.url) if server else (None, None)
 
     def get_langchain_tool(self, tool_id: str) -> Optional[BaseTool]:
@@ -229,7 +240,7 @@ class MCPManager:
         
         short_id, tool_name = parts[1], parts[2]
         # Find the full server_id from the short_id
-        server_id = next((sid for sid in self._tools.keys() if sid.startswith(short_id)), None)
+        server_id = next((sid for sid in self._tools.keys() if sid[:8] == short_id), None)
         if not server_id:
             return None
             
