@@ -68,6 +68,16 @@ def session():
     return async_session_factory()
 
 
+@asynccontextmanager
+async def locking():
+    """A session for changing runs. Its lock can't outlive a process that stops responding:
+    the database ends a transaction in which nothing happens for two leases."""
+    async with session() as db:
+        limit = round(float(setting("runs_lease_seconds")) * 2000)
+        await db.execute(select(func.set_config("idle_in_transaction_session_timeout", str(limit), True)))
+        yield db
+
+
 # ── Wake-ups within this process (other processes poll) ──────────────────────
 
 _listeners: dict[str, set[asyncio.Event]] = defaultdict(set)
@@ -120,7 +130,7 @@ async def events_after(run_id: str, after: int, limit: int = 500) -> list[RunEve
 @asynccontextmanager
 async def fenced(lease: Lease):
     """Yield (db, run) with the run locked; commits on success, raises LeaseLost if stale."""
-    async with session() as db:
+    async with locking() as db:
         run = (await db.execute(
             select(AgentRun).where(
                 AgentRun.id == lease.run_id, AgentRun.lease_token == lease.token, AgentRun.status == "running",
@@ -145,7 +155,7 @@ async def claim(
     kinds = [flag for flag, wanted in ((False, interactive), (True, background)) if wanted]
     if not kinds:
         return None
-    async with session() as db:
+    async with locking() as db:
         run = (await db.execute(
             select(AgentRun).where(
                 AgentRun.background.in_(kinds),
@@ -185,7 +195,7 @@ async def renew(lease: Lease) -> AgentRun | None:
     An expired lease nobody took (the whole Mac slept) is simply extended: the
     token is unchanged, so no other executor has touched the run.
     """
-    async with session() as db:
+    async with locking() as db:
         run = (await db.execute(
             update(AgentRun)
             .where(AgentRun.id == lease.run_id, AgentRun.lease_token == lease.token, AgentRun.status == "running")
@@ -280,7 +290,7 @@ async def _locked(db, run_id: str, user_id: str) -> AgentRun:
 async def request_stop(run_id: str, user_id: str, kind: str) -> AgentRun:
     """Pause or cancel. Takes effect at once unless a tool with effects is running."""
     target = {"pause": "paused", "cancel": "cancelled"}[kind]
-    async with session() as db:
+    async with locking() as db:
         run = await _locked(db, run_id, user_id)
         if run.status == target:
             return run
@@ -305,7 +315,7 @@ async def request_stop(run_id: str, user_id: str, kind: str) -> AgentRun:
 
 
 async def resume(run_id: str, user_id: str) -> AgentRun:
-    async with session() as db:
+    async with locking() as db:
         run = await _locked(db, run_id, user_id)
         if run.status in ("queued", "running") and run.stop_requested is None:
             return run
@@ -332,7 +342,7 @@ async def resolve_effect(
     run_id: str, effect_id: str, user_id: str, outcome: str, note: str | None, resume_run: bool
 ) -> AgentRun:
     """A person says whether an uncertain action happened. Optionally continue the run after the last one."""
-    async with session() as db:
+    async with locking() as db:
         run = await _locked(db, run_id, user_id)
         effect = await db.get(RunEffect, effect_id)
         if effect is None or effect.run_id != run_id:

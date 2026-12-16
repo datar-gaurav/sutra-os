@@ -102,6 +102,21 @@ async def test_a_cancel_holds_when_its_executor_dies(env):  # noqa: F811
     assert done(env) == ["send_note:x"] and len(env.server.requests) == 2
 
 
+async def test_a_frozen_executor_cannot_keep_a_run_locked(env):  # noqa: F811
+    """It stopped in the middle of a transaction. Others can still cancel the run, and it can't write any more."""
+    run = await new()
+    held = await store.claim("frozen")
+    with pytest.raises(Exception):  # its connection is gone
+        async with store.fenced(store.Lease(run.id, held.lease_token)) as (db, locked):
+            locked.result = "too late"
+            await db.flush()
+            async with asyncio.timeout(10):
+                await store.request_stop(run.id, run.user_id, "cancel")
+    await env.executor()
+    row = await until(run, "cancelled")
+    assert row.result != "too late" and env.server.requests == []
+
+
 async def paused_before_action(env):  # noqa: F811
     """Paused after a read; on resume the model asks for an action."""
     before = len(env.server.requests)

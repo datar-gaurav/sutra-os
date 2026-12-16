@@ -79,7 +79,7 @@ async def forget(db, run: AgentRun) -> None:
 async def confirm(run_id: str, user_id: str) -> AgentRun:
     """The person had finished: the tentative run counts from now on, as any other."""
     now = False
-    async with store.session() as db:
+    async with store.locking() as db:
         run = await store._locked(db, run_id, user_id)
         if run.status == "cancelled":
             raise store.RunConflict("The run was withdrawn.")
