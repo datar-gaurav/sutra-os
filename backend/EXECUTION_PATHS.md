@@ -26,13 +26,18 @@ Kinds of control:
 | `core/runs/executor.py` | durable runs | gate, can wait for approval |
 | `agents/factory.py` | builds agents | gate |
 | `core/approval_requests.py` | starts a prompt a person approved, if durable runs are off | gate, always enforced |
-| `core/workflow_engine.py` | agent steps of workflows | gate; a workflow's own gates wait 24 hours |
-| `core/goal_engine.py` | check-ins and triggers | gate |
+| `core/workflow_engine.py` | agent steps of workflows | gate, can wait for approval if durable; a workflow's own gates wait 24 hours |
+| `core/goal_engine.py` | check-ins and triggers | gate, can wait for approval if durable |
 | `core/resume_review_loop.py` | agents that improve a résumé; reads it from Drive | gate, person |
 | `api/routes/chat.py` | chat | gate, person |
 | `cli/gemini.py` | command-line agent | gate, person |
 | `core/scheduler.py` | jobs: agents (gate); n8n, Docker scripts, email and Telegram output (permission); hourly fleet triage (permission) | gate, permission |
 | `core/webhook_service.py` | outgoing webhooks | permission |
+
+New jobs, workflows, triggers and check-ins are durable (`core/automations.py`): each agent step is a
+durable run. Those from before S3 run in memory until the gate is enforced. Steps without an agent
+(n8n, Docker, messages, discussions) are recorded before they begin. One that was cut off is reported
+as unknown and isn't repeated.
 
 ## Coding agents
 

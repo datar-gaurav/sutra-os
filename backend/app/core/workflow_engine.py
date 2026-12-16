@@ -7,6 +7,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from app.core import automations
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_RETRIES = 0  # Per-node default; override via node data "max_retries"
@@ -94,22 +96,34 @@ def validate_workflow_dag(definition: dict) -> list[str]:
     return errors
 
 
-async def _evaluate_condition(condition: str, text: str, agent_id: str | None) -> bool:
-    """Ask an LLM (via the orchestrator) whether `text` satisfies `condition`. Falls back to False."""
+def _condition_prompt(condition: str, text: str) -> str:
+    return (
+        f"Evaluate whether the following text satisfies this condition:\n"
+        f"Condition: {condition}\n\n"
+        f"Text:\n{text}\n\n"
+        f"Answer with ONLY 'YES' or 'NO'."
+    )
+
+
+async def _evaluate_condition(condition: str, text: str, agent_id: str | None, path: str = "") -> bool:
+    """Ask an agent whether `text` satisfies `condition`.
+
+    In a durable execution the workflow ends if it can't be told. Otherwise True is assumed, as ever.
+    """
     if not agent_id:
         return True
+    if flow := automations.current.get():
+        answer = await flow.agent(path, agent_id, _condition_prompt(condition, text), memory=True)
+        if not answer.ok:
+            raise automations.Stop(f"A condition couldn't be checked: {answer.text}")
+        return answer.text.strip().upper().startswith("YES")
     try:
         from app.core.orchestrator import orchestrator
         from app.core.agent_manager import agent_manager
         from app.db.session import async_session_factory
         if not agent_manager.is_running(agent_id):
             return True
-        prompt = (
-            f"Evaluate whether the following text satisfies this condition:\n"
-            f"Condition: {condition}\n\n"
-            f"Text:\n{text}\n\n"
-            f"Answer with ONLY 'YES' or 'NO'."
-        )
+        prompt = _condition_prompt(condition, text)
         async with async_session_factory() as db:
             result = await orchestrator.route_message(
                 agent_id=agent_id, message=prompt, db=db
@@ -126,6 +140,7 @@ async def _invoke_agent(
     prompt: str,
     max_retries: int = 0,
     timeout_seconds: int = DEFAULT_NODE_TIMEOUT,
+    path: str = "",
 ) -> str:
     """Call an agent and return its text output. Retries with exponential backoff on failure.
 
@@ -134,7 +149,12 @@ async def _invoke_agent(
         prompt: The prompt to send.
         max_retries: Number of retries on failure (exponential backoff).
         timeout_seconds: Max seconds to wait per attempt. 0 = no timeout.
+        path: Names this call within the execution, for durable ones.
     """
+    if flow := automations.current.get():
+        answer = await flow.agent(path, agent_id, prompt, retries=max_retries, seconds=timeout_seconds, memory=True)
+        return answer.text or "[No output]" if answer.ok else f"[Error: {answer.text}]"
+
     from app.core.orchestrator import orchestrator
     from app.core.agent_manager import agent_manager
     from app.core.turn_run import TurnRun
@@ -200,12 +220,36 @@ def _agent_ids_in(value: Any) -> set[str]:
     return set()
 
 
+async def _agents_in(db: Any, definition: dict, seen: set[str] | None = None) -> set[str]:
+    """All agents whose answers can get into the workflow: also those of its sub-workflows and discussions."""
+    from sqlalchemy import func, select
+
+    from app.models.agent import Agent
+    from app.models.workflow import Workflow
+
+    seen = set() if seen is None else seen
+    found = _agent_ids_in(definition)
+    for node in definition.get("nodes", []):
+        data = node.get("data") or {}
+        if node.get("type") == "discussion":
+            names = [n.strip().lower() for n in
+                     [*str(data.get("participant_names") or "").split(","), str(data.get("moderator_name") or "")]]
+            found |= set((await db.execute(select(Agent.id).where(
+                func.lower(Agent.name).in_([n for n in names if n])))).scalars())
+        elif node.get("type") == "sub_workflow" and (sub_id := data.get("workflow_id")) and sub_id not in seen:
+            seen.add(sub_id)
+            if sub := await db.get(Workflow, sub_id):
+                found |= await _agents_in(db, sub.definition or {}, seen)
+    return found
+
+
 async def execute_workflow_enhanced(
     workflow_id: str,
     initial_input: str = "",
     current_depth: int = 0,
     progress_callback: Callable[[list], Any] | None = None,
     resume: list[dict] | None = None,
+    path: str = "",
 ) -> dict[str, Any]:
     """Execute a workflow; see ``_execute_workflow`` for the node types.
 
@@ -224,12 +268,14 @@ async def execute_workflow_enhanced(
 
     async with async_session_factory() as db:
         workflow = await db.get(Workflow, workflow_id)
-        ids = _agent_ids_in(workflow.definition or {}) if workflow else set()
+        ids = await _agents_in(db, workflow.definition or {}) if workflow else set()
         private = await agents_are_private(db, ids)
         enforce = bool(workflow and workflow.enforce_approvals)
+    if private and (flow := automations.current.get()):
+        await flow.keep_private()  # also what comes after the workflow, such as a job's email
     with profile_scope(private), enforced_scope(enforce):
-        result = await _execute_workflow(workflow_id, initial_input, current_depth, progress_callback, resume)
-    if current_depth == 0 and (gate := result.pop("gate", None)):
+        result = await _execute_workflow(workflow_id, initial_input, current_depth, progress_callback, resume, path)
+    if current_depth == 0 and not automations.current.get() and (gate := result.pop("gate", None)):
         await _ask_at_gate(workflow_id, gate)
     return result
 
@@ -241,29 +287,95 @@ async def _permissions(db: Any, definition: dict) -> str:
     from app.models.agent import Agent
 
     agents = (await db.execute(select(Agent).where(
-        Agent.id.in_(_agent_ids_in(definition))).order_by(Agent.id))).scalars()
+        Agent.id.in_(await _agents_in(db, definition))).order_by(Agent.id))).scalars()
     return _fingerprint({a.id: [a.execution_profile, a.capabilities, sorted(a.enabled_tools or []), a.is_archived]
                          for a in agents})
 
 
-async def _ask_at_gate(workflow_id: str, gate: dict) -> None:
+def _gate_request(workflow_id: str, gate: dict, where: dict):
+    """``where``: how the execution is found when the answer comes."""
     from sqlalchemy import func
 
-    from app.core import gate_stats
     from app.core.system_settings import sys_settings
-    from app.db.session import async_session_factory
     from app.models.approval_request import ApprovalRequest, ApprovalStatus
 
     inner = gate["frames"][-1]
+    return ApprovalRequest(
+        workflow_id=workflow_id, node_id=inner["node_id"], title=gate["title"], description=gate["description"],
+        context={"input": gate["input"], "results_so_far": inner["results"], **where},
+        status=ApprovalStatus.pending.value,
+        expires_at=func.clock_timestamp() + timedelta(hours=float(sys_settings.get("workflow_approval_hours"))),
+    )
+
+
+async def _ask_at_gate(workflow_id: str, gate: dict) -> None:
+    from app.core import gate_stats
+    from app.db.session import async_session_factory
+
     async with async_session_factory() as db:
-        db.add(ApprovalRequest(
-            workflow_id=workflow_id, node_id=inner["node_id"], title=gate["title"], description=gate["description"],
-            context={"input": gate["input"], "results_so_far": inner["results"], "execution": gate["frames"]},
-            status=ApprovalStatus.pending.value,
-            expires_at=func.clock_timestamp() + timedelta(hours=float(sys_settings.get("workflow_approval_hours"))),
-        ))
+        db.add(_gate_request(workflow_id, gate, {"execution": gate["frames"]}))
         await db.commit()
     gate_stats.count("workflow gate", "request", "asked")
+
+
+def approved(frames: list[dict]) -> list[dict]:
+    """The saved state, going on past the gate at which it stopped."""
+    return [*frames[:-1], {**frames[-1], "approved": frames[-1]["node_id"]}]
+
+
+# ── Durable executions (app/core/automations.py) ─────────────────────────────
+
+
+async def run_in(flow: automations.Flow, workflow_id: str, first_input: str) -> dict:
+    """Go on with the workflow from the flow's saved state. Raises Waiting while an agent works.
+
+    The result's status is success or failed; at a gate the flow has ended and it is waiting_approval.
+    """
+    from app.core import gate_stats
+
+    frames = flow.state.get("frames")
+    if frames and flow.gate_approved:
+        frames = approved(frames)
+
+    async def progress(logs: list) -> None:
+        await _show(workflow_id, "running", logs)
+
+    result = await execute_workflow_enhanced(workflow_id, first_input, progress_callback=progress, resume=frames)
+    if gate := result.pop("gate", None):
+        flow.state["frames"] = gate["frames"]
+        await _show(workflow_id, "waiting_approval", result["logs"])
+        await flow.ask(_gate_request(workflow_id, gate, {"automation": flow.id}))
+        gate_stats.count("workflow gate", "request", "asked")
+    return result
+
+
+async def _show(workflow_id: str, status: str, logs: list, db: Any = None) -> None:
+    from app.db.session import async_session_factory
+    from app.models.workflow import Workflow
+
+    if db is None:
+        async with async_session_factory() as db:
+            await _show(workflow_id, status, logs, db)
+            await db.commit()
+            return
+    if workflow := await db.get(Workflow, workflow_id):
+        workflow.last_run_status, workflow.last_run_logs = status, logs
+
+
+async def _workflow_steps(flow: automations.Flow) -> None:
+    result = await run_in(flow, flow.source_id, flow.state.get("input", ""))
+    if flow.ended:
+        return
+
+    async def apply(db):
+        await _show(flow.source_id, result["status"], result["logs"], db)
+
+    ok = result["status"] == "success"
+    problem = next((entry["message"] for entry in reversed(result["logs"]) if entry["type"] == "error"), "")
+    await flow.finish("succeeded" if ok else "failed", None if ok else problem or "The workflow failed.", apply)
+
+
+automations.STEPS["workflow"] = _workflow_steps
 
 
 def _fingerprint(definition: dict) -> str:
@@ -276,6 +388,7 @@ async def _execute_workflow(
     current_depth: int = 0,
     progress_callback: Callable[[list], Any] | None = None,
     resume: list[dict] | None = None,
+    path: str = "",
 ) -> dict[str, Any]:
     """
     Enhanced workflow executor supporting:
@@ -304,7 +417,8 @@ async def _execute_workflow(
             "final_output": ""
         }
 
-    logs: list[dict] = []
+    flow = automations.current.get()
+    logs: list[dict] = list(resume[0].get("logs", [])) if resume else []
     results: dict[str, str] = {}
 
     def log(node_id: str | None, type: str, message: str):
@@ -347,9 +461,9 @@ async def _execute_workflow(
     here = resume[0] if resume else None
     if here:
         if here["workflow_id"] != workflow_id or here["definition"] != _fingerprint(definition):
-            log(None, "error", "The workflow was changed after the approval was asked for. Start it again.")
+            log(None, "error", "The workflow was changed while it was under way. Start it again.")
             return {"status": "failed", "logs": logs, "results": {}, "final_output": ""}
-        if here.get("permissions", permissions) != permissions:
+        if any(f.get("approved") for f in resume) and here.get("permissions", permissions) != permissions:
             log(None, "error", "What its agents may do was changed after the approval was asked for. Start it again.")
             return {"status": "failed", "logs": logs, "results": {}, "final_output": ""}
         initial_input, results = here["initial_input"], dict(here["results"])
@@ -358,7 +472,13 @@ async def _execute_workflow(
     def frame(node_id: str) -> dict:
         return {"workflow_id": workflow_id, "node_id": node_id, "definition": _fingerprint(definition), "permissions": permissions,
                 "initial_input": initial_input, "results": dict(results), "skipped": sorted(skipped),
-                "parallel_inputs": dict(parallel_inputs)}
+                "parallel_inputs": dict(parallel_inputs), "logs": list(logs)}
+
+    async def save(node_id: str) -> None:
+        """This node is done and is never done again, whatever happens to the process."""
+        if flow:
+            flow.state["frames"] = [*(flow.state.get("frames") or [])[:current_depth], frame(node_id)]
+            await flow.save()
 
     for node_id in exec_order:
         if here and node_id in here["results"]:
@@ -403,7 +523,8 @@ async def _execute_workflow(
                 (f" (timeout: {node_timeout}s)" if node_timeout != DEFAULT_NODE_TIMEOUT else ""))
             if progress_callback:
                 await progress_callback(list(logs))
-            output = await _invoke_agent(agent_id, prompt, max_retries=node_retries, timeout_seconds=node_timeout)
+            output = await _invoke_agent(agent_id, prompt, max_retries=node_retries, timeout_seconds=node_timeout,
+                                         path=f"{path}/{node_id}")
             results[node_id] = output
             is_error = output.startswith("[Error") or output.startswith("[Agent")
             log(node_id, "error" if is_error else "success", f"Agent output:\n{output}")
@@ -414,7 +535,7 @@ async def _execute_workflow(
             eval_agent_id = data.get("agent_id", "")
             log(node_id, "info", f"Conditional '{data.get('label', node_id)}': evaluating — {condition!r}")
 
-            passed = await _evaluate_condition(condition, input_text, eval_agent_id or None)
+            passed = await _evaluate_condition(condition, input_text, eval_agent_id or None, f"{path}/{node_id}")
             result_label = "TRUE" if passed else "FALSE"
             results[node_id] = input_text  # pass input through unchanged
             log(node_id, "info", f"Condition result: {result_label}")
@@ -447,12 +568,12 @@ async def _execute_workflow(
                     timeout = int(child_data.get("timeout_seconds", DEFAULT_NODE_TIMEOUT))
                     output = await _invoke_agent(
                         child_data.get("agent_id", ""), prompt,
-                        max_retries=retries, timeout_seconds=timeout,
+                        max_retries=retries, timeout_seconds=timeout, path=f"{path}/{node_id}/{child_id}",
                     )
                     return child_id, output
                 return child_id, input_text
 
-            branch_results = await asyncio.gather(*[run_branch(cid) for cid in child_ids])
+            branch_results = await automations.together(*[run_branch(cid) for cid in child_ids])
             for child_id, output in branch_results:
                 results[child_id] = output
                 log(child_id, "success", f"Parallel branch '{child_id}':\n{output}")
@@ -468,7 +589,7 @@ async def _execute_workflow(
         # ─── APPROVAL GATE ────────────────────────────────────────────────────
         elif node_type == "approval_gate":
             title = data.get("label", "Workflow Approval Required")
-            if here and here["node_id"] == node_id and len(resume) == 1:
+            if here and here.get("approved") == node_id:
                 log(node_id, "success", "Approved by the reviewer. Continuing.")
                 results[node_id] = input_text
             else:
@@ -493,7 +614,8 @@ async def _execute_workflow(
             current = input_text
             for i in range(max_iterations):
                 prompt = prompt_template.replace("{input}", current)
-                output = await _invoke_agent(agent_id, prompt, max_retries=node_retries, timeout_seconds=node_timeout)
+                output = await _invoke_agent(agent_id, prompt, max_retries=node_retries, timeout_seconds=node_timeout,
+                                             path=f"{path}/{node_id}/{i}")
                 log(node_id, "info", f"Loop iteration {i + 1}/{max_iterations}:\n{output}")
                 current = output
 
@@ -520,6 +642,9 @@ async def _execute_workflow(
             if progress_callback:
                 await progress_callback(list(logs))
 
+            if flow:
+                # Its rounds aren't durable runs. One that is cut off isn't held again.
+                await flow.once(f"discussion {path}/{node_id}")
             try:
                 from sqlalchemy import select
                 from app.models.agent import Agent
@@ -552,6 +677,7 @@ async def _execute_workflow(
                     if not participant_ids:
                         results[node_id] = "[No participants found for discussion]"
                         log(node_id, "error", "No valid participants resolved")
+                        await save(node_id)
                         continue
 
                     disc = DiscModel(
@@ -595,9 +721,12 @@ async def _execute_workflow(
             sub_id = data.get("workflow_id", "")
             log(node_id, "info", f"Sub-workflow node '{data.get('label', node_id)}': executing {sub_id}")
             
-            within = resume[1:] if here and here["node_id"] == node_id else None
+            within = (resume[1:] or None) if here and here["node_id"] == node_id else None
+            if flow and not within:
+                await save(node_id)  # what the sub-workflow saves goes below this
             sub_result = await execute_workflow_enhanced(
-                sub_id, initial_input=input_text, current_depth=current_depth + 1, resume=within)
+                sub_id, initial_input=input_text, current_depth=current_depth + 1, resume=within,
+                path=f"{path}/{node_id}")
             
             # Merge logs
             for sl in sub_result.get("logs", []):
@@ -618,6 +747,7 @@ async def _execute_workflow(
         else:
             log(node_id, "warning", f"Unknown node type '{node_type}' — skipping")
             results[node_id] = input_text
+        await save(node_id)
 
     # Calculate final output: join all nodes that have no successors and were not skipped
     final_parts = []

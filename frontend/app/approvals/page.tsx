@@ -10,6 +10,7 @@ import { approvalsApi, agentsApi, type ApprovalRequest, type Agent } from "@/lib
 import { wsClient } from "@/lib/ws";
 import { ActionQueue, ApprovalScreens } from "./actions";
 import { Authorization } from "./authorization";
+import { Automations } from "./automations";
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -245,7 +246,7 @@ export default function ApprovalsPage() {
     const [requests, setRequests] = useState<ApprovalRequest[]>([]);
     const [agentMap, setAgentMap] = useState<Record<string, string>>({});
     const [loading, setLoading] = useState(true);
-    const [tab, setTab] = useState<"pending" | "history" | "authorization">("pending");
+    const [tab, setTab] = useState<"pending" | "history" | "automations" | "authorization">("pending");
     const [historyFilter, setHistoryFilter] = useState<string>("approved");
     const [refreshing, setRefreshing] = useState(false);
 
@@ -339,6 +340,12 @@ export default function ApprovalsPage() {
                     History
                 </button>
                 <button
+                    onClick={() => setTab("automations")}
+                    className={`px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition-colors ${tab === "automations" ? "border-stone-600 text-stone-700" : "border-transparent text-stone-500 hover:text-stone-700"}`}
+                >
+                    Automations
+                </button>
+                <button
                     onClick={() => setTab("authorization")}
                     className={`px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition-colors ${tab === "authorization" ? "border-stone-600 text-stone-700" : "border-transparent text-stone-500 hover:text-stone-700"}`}
                 >
@@ -372,7 +379,7 @@ export default function ApprovalsPage() {
             {/* List */}
             <div className="flex-1 overflow-y-auto p-6">
                 {tab === "pending" && <ActionQueue agentMap={agentMap} />}
-                {tab === "authorization" ? <Authorization /> : sorted.length === 0 ? (
+                {tab === "authorization" ? <Authorization /> : tab === "automations" ? <Automations /> : sorted.length === 0 ? (
                     <div className="flex flex-col items-center justify-center h-64 text-stone-400">
                         <ShieldCheck className="w-12 h-12 mb-3 opacity-30" />
                         <p className="text-sm">

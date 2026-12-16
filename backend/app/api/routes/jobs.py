@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import JobCreate, JobResponse, JobUpdate
-from app.core import service_permissions
+from app.core import automations, service_permissions
 from app.core.security import Caller, get_caller
 from app.db.session import get_db
 from app.models.job import Job
@@ -45,7 +45,7 @@ async def list_jobs(db: AsyncSession = Depends(get_db)):
 @router.post("/", response_model=JobResponse)
 async def create_job(job_in: JobCreate, db: AsyncSession = Depends(get_db), caller: Caller = Depends(get_caller)):
     """Create a new job."""
-    job = Job(**job_in.model_dump())
+    job = Job(**job_in.model_dump(), owner_user_id=caller.user.id)
     db.add(job)
     await db.flush()
     await _set_up(db, job, caller)
@@ -79,6 +79,7 @@ async def update_job(
     for field, value in update_data.items():
         setattr(job, field, value)
 
+    job.owner_user_id = job.owner_user_id or caller.user.id
     await _set_up(db, job, caller, before)
     await db.commit()
     await db.refresh(job)
@@ -111,9 +112,7 @@ async def trigger_job(job_id: str, db: AsyncSession = Depends(get_db)):
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
         
-    # We trigger the manual run in the background (fire and forget)
     from app.core.scheduler import execute_job
-    import asyncio
-    asyncio.create_task(execute_job(job_id))
+    await automations.begin(job.enforce_approvals, execute_job(job_id))
     
     return {"message": "Job triggered manually"}

@@ -179,6 +179,8 @@ async def claim(
         run.lease_token += 1
         run.lease_expires_at = func.now() + timedelta(seconds=float(setting("runs_lease_seconds")))
         run.attempt += 1
+        if run.attempt == 1 and run.deadline_at and (run.request or {}).get("automation"):
+            run.deadline_at = func.now() + (run.deadline_at - run.created_at)  # the queue isn't the step's fault
         run.started_at = run.started_at or func.now()
         add_event(db, run, "started" if run.attempt == 1 else "resumed",
                   {"attempt": run.attempt, "keep_text_through_seq": run.safe_seq})
@@ -252,17 +254,18 @@ async def create(
             )).scalar_one()
             return _same(run, request), False
         run = (await db.execute(select(AgentRun).where(AgentRun.id == run_id).with_for_update())).scalar_one()
+        conversation = None
         if request.get("conversation_id"):
             conversation = await db.get(Conversation, request["conversation_id"])
             # Another agent's conversation may hold what this agent must not see.
             if conversation is None or conversation.agent_id != run.agent_id:
                 raise RunConflict("Conversation not found", 404)
-        else:
+        elif not request.get("automation"):  # its steps aren't conversations
             conversation = Conversation(agent_id=run.agent_id, title=request["message"][:100], source="ui")
             db.add(conversation)
             await db.flush()
-        run.conversation_id = conversation.id
-        add_event(db, run, "queued", {"conversation_id": conversation.id})
+        run.conversation_id = conversation.id if conversation else None
+        add_event(db, run, "queued", {"conversation_id": run.conversation_id})
         await db.commit()
         await db.refresh(run)
         return run, True
@@ -440,7 +443,8 @@ async def purge() -> dict[str, int]:
         old = select(AgentRun.id).where(
             AgentRun.status.in_(FINISHED), AgentRun.content_purged_at.is_(None),
             # Deleting a conversation deletes what its runs said, too.
-            or_(AgentRun.finished_at < content_before, AgentRun.conversation_id.is_(None)),
+            or_(AgentRun.finished_at < content_before,
+                AgentRun.conversation_id.is_(None) & AgentRun.idempotency_key.not_like("auto-%")),
         )
         ids = list((await db.execute(old)).scalars())
         if ids:
@@ -469,6 +473,9 @@ async def purge() -> dict[str, int]:
         out["runs_deleted"] = (await db.execute(
             delete(AgentRun).where(AgentRun.status.in_(FINISHED), AgentRun.finished_at < events_before, ~waiting)
         )).rowcount
+        from app.core import automations
+
+        out["automations_deleted"] = await automations.purge(db, content_before, events_before)
         await db.commit()
     return out
 

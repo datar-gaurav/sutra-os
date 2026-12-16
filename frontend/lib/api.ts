@@ -1542,6 +1542,28 @@ export const authorizationApi = {
         `/api/authorization/services/${encodeURIComponent(shown.subject)}/revoke`, { method: "POST" }),
 };
 
+// ─── Automations (backend/app/api/routes/automations.py) ─────────────────────
+
+export interface AutomationRun {
+    id: string;
+    kind: "job" | "workflow" | "trigger" | "checkin";
+    name: string;
+    status: "queued" | "running" | "waiting" | "waiting_gate" | "succeeded" | "failed" | "cancelled" | "outcome_unknown";
+    private: boolean;
+    error: string | null;
+    created_at: string;
+    finished_at: string | null;
+    approvals: number;
+    unknown: { id: string; tool: string; arguments: Record<string, unknown> | null }[];
+}
+
+export const automationsApi = {
+    list: () => apiFetch<AutomationRun[]>("/api/automations/"),
+    cancel: (id: string) => apiFetch<AutomationRun>(`/api/automations/${id}/cancel`, { method: "POST" }),
+    settle: (id: string, effect: string, outcome: "applied" | "not_applied") => apiFetch<unknown>(
+        `/api/automations/${id}/effects/${effect}/settle`, { method: "POST", body: JSON.stringify({ outcome }) }),
+};
+
 // ─── Approval Request Types & API ────────────────────────────────────────────
 
 export type ApprovalCategory = "financial" | "external" | "destructive" | "strategic" | "general";

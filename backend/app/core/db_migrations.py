@@ -49,6 +49,9 @@ MIGRATIONS: list[tuple[str, str]] = [
         "UPDATE approval_requests SET used_at = now() WHERE used_at IS NULL AND workflow_id IS NOT NULL "
         "AND status = 'approved' AND NOT COALESCE((context::jsonb) ? 'execution', FALSE)",
     ),
+    # ── S3.2: who is asked when an automation needs approval ─────────────────
+    *((f"{table}.owner_user_id", f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS owner_user_id VARCHAR(36)")
+      for table in ("jobs", "workflows", "agent_triggers")),
     (
         # S3.1: gates had no time limit. Those still open get the default from now on.
         "approval_requests.gate_expiry",

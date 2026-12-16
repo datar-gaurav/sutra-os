@@ -14,6 +14,7 @@ from app.core.execution_profile import PrivacyViolation
 from app.api.routes import agents, auth, chat, llms, memory, system, tools, workflows, jobs, mcp_servers, monitor
 from app.api.routes import action_approvals, approvals, audit, authorization, councils, discussions, traces, tasks, roles, teams
 from app.api.routes import goals, triggers, financials
+from app.api.routes import automations as automations_routes
 from app.api.routes import batch_jobs as batch_jobs_routes
 from app.api.routes import knowledge
 from app.api.routes import agent_templates
@@ -861,10 +862,12 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Background job runner not started: {e}")
 
-    if settings.runs_api_enabled:
-        from app.core.runs.executor import run_executor
-        await run_executor.start()
-        logger.info("✅ Durable run executor started.")
+    # Automations need these; RUNS_API_ENABLED only offers runs to other programs as well.
+    from app.core import automations
+    from app.core.runs.executor import run_executor
+    await run_executor.start()
+    await automations.executor.start()
+    logger.info("✅ Durable run executor started.")
 
     yield
 
@@ -872,7 +875,9 @@ async def lifespan(app: FastAPI):
     logger.info("🛑 Shutting down Sutra...")
 
     try:
+        from app.core import automations
         from app.core.runs.executor import run_executor
+        await automations.executor.stop()
         await run_executor.stop()  # unfinished runs go back to the queue
     except Exception as e:
         logger.warning(f"Run executor did not stop cleanly: {e}")
@@ -988,6 +993,7 @@ app.include_router(tools.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(chat.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(runs_routes.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(workflows.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(automations_routes.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(jobs.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(batch_jobs_routes.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(mcp_servers.router, prefix="/api", dependencies=_auth_dep)

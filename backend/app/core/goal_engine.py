@@ -5,8 +5,9 @@ import logging
 from datetime import datetime, timezone, timedelta
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import automations
+from app.core.execution_profile import agents_are_private
 from app.db.session import async_session_factory
 from app.models.agent import Agent
 from app.models.checkin import AgentCheckIn
@@ -119,36 +120,34 @@ def _detect_stuck(tasks: list[Task]) -> list[dict]:
     return stuck
 
 
-async def run_checkin(agent_id: str) -> AgentCheckIn:
-    """Run a self-assessment check-in for the given agent. Returns the saved record."""
+async def _load_checkin(db, agent_id: str) -> tuple[Agent, list[AgentGoal], list[Task]]:
+    agent = await db.get(Agent, agent_id)
+    if not agent:
+        raise ValueError(f"Agent {agent_id} not found")
+    goals = (await db.execute(select(AgentGoal).where(
+        AgentGoal.agent_id == agent_id, AgentGoal.status == GoalStatus.active.value))).scalars().all()
+    tasks = (await db.execute(select(Task).where(
+        Task.assignee_agent_id == agent_id,
+        Task.status.in_([TaskStatus.in_progress.value, TaskStatus.review.value, TaskStatus.todo.value]),
+    ))).scalars().all()
+    return agent, list(goals), list(tasks)
+
+
+async def run_checkin(agent_id: str, scheduled: bool = False) -> AgentCheckIn | None:
+    """Run a self-assessment check-in for the given agent. Returns the saved record.
+
+    One with new goals runs durably: it is only started here, and None is returned.
+    """
     async with async_session_factory() as db:
-        agent = await db.get(Agent, agent_id)
-        if not agent:
-            raise ValueError(f"Agent {agent_id} not found")
-
-        # Load active goals
-        goals_result = await db.execute(
-            select(AgentGoal).where(
-                AgentGoal.agent_id == agent_id,
-                AgentGoal.status == GoalStatus.active.value,
-            )
-        )
-        goals = goals_result.scalars().all()
-
-        # Load in-progress tasks
-        tasks_result = await db.execute(
-            select(Task).where(
-                Task.assignee_agent_id == agent_id,
-                Task.status.in_([TaskStatus.in_progress.value, TaskStatus.review.value, TaskStatus.todo.value]),
-            )
-        )
-        tasks = tasks_result.scalars().all()
-
-        # Build prompt
-        prompt = _CHECKIN_PROMPT.format(
-            goals_section=_format_goals(list(goals)),
-            tasks_section=_format_tasks(list(tasks)),
-        )
+        agent, goals, tasks = await _load_checkin(db, agent_id)
+        prompt = _CHECKIN_PROMPT.format(goals_section=_format_goals(goals), tasks_section=_format_tasks(tasks))
+        if automations.wanted(any(g.enforce_approvals for g in goals)):
+            owner = next((g.created_by_user_id for g in goals if g.created_by_user_id), None)
+            await automations.start(
+                "checkin", agent_id, f"Check-in of {agent.name}", {"prompt": prompt}, user_id=owner,
+                private=await agents_are_private(db, [agent_id]), unless_running=True,
+                key=automations.this_minute("checkin", agent_id) if scheduled else None)
+            return None
 
         # Invoke agent
         raw_response = ""
@@ -191,95 +190,116 @@ async def run_checkin(agent_id: str) -> AgentCheckIn:
             raw_response = str(e)
             had_error = True
 
-        # Parse JSON from response
-        parsed: dict = {}
-        try:
-            # Strip markdown fences if present
-            text = raw_response.strip()
-            if text.startswith("```"):
-                text = text.split("```")[1]
-                if text.startswith("json"):
-                    text = text[4:]
-            parsed = json.loads(text)
-        except Exception:
-            logger.warning(f"Could not parse check-in JSON for agent {agent_id}")
-            parsed = {}
-
-        stuck_items = _detect_stuck(list(tasks))
-
-        # Build check-in record
-        checkin = AgentCheckIn(
-            agent_id=agent_id,
-            summary=parsed.get("summary", raw_response[:500] if raw_response else "Check-in completed."),
-            goals_reviewed=parsed.get("goals_reviewed", []),
-            tasks_reviewed=parsed.get("tasks_reviewed", []),
-            blockers=parsed.get("blockers", []),
-            proposed_actions=parsed.get("proposed_actions", []),
-            stuck_items=stuck_items,
-            proposed_initiatives=parsed.get("proposed_initiatives", []),
-            had_error=had_error,
-            raw_response=raw_response[:5000] if raw_response else None,
-        )
-        db.add(checkin)
-        await db.flush()
-        await db.refresh(checkin)
-
-        # ── Auto-sync: write agent's goal progress back to the goal records ──
-        goals_by_id = {g.id: g for g in goals}
-        for gr in parsed.get("goals_reviewed", []):
-            gid = gr.get("goal_id", "")
-            if gid in goals_by_id:
-                goal_obj = goals_by_id[gid]
-                note_text = gr.get("progress", "")
-                if note_text:
-                    entry = {
-                        "note": note_text,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                        "source": "checkin",
-                    }
-                    goal_obj.progress_notes = list(goal_obj.progress_notes or []) + [entry]
-
-                # If agent reports completed, create an approval request instead of auto-completing
-                su = gr.get("status_update", "")
-                if su == "completed":
-                    from app.models.approval_request import ApprovalRequest
-                    approval = ApprovalRequest(
-                        title=f"Goal Completion: {goal_obj.title}",
-                        description=(
-                            f"Agent self-reported this goal as completed during check-in.\n\n"
-                            f"**Agent's progress note:** {note_text}\n\n"
-                            f"**Success Criteria:** {goal_obj.success_criteria or 'Not specified'}"
-                        ),
-                        category="goal_completion",
-                        risk_level="low",
-                        context={"goal_id": gid, "goal_title": goal_obj.title, "checkin_id": checkin.id},
-                        action_payload={"action": "complete_goal", "goal_id": gid},
-                        requester_agent_id=agent_id,
-                    )
-                    db.add(approval)
-
-        # ── Save proposed initiatives ──
-        initiative_ids = []
-        for init_data in parsed.get("proposed_initiatives", []):
-            if isinstance(init_data, dict) and init_data.get("title"):
-                initiative = AgentInitiative(
-                    agent_id=agent_id,
-                    checkin_id=checkin.id,
-                    title=init_data.get("title", ""),
-                    description=init_data.get("description"),
-                    rationale=init_data.get("rationale"),
-                    proposed_actions=init_data.get("proposed_actions", []),
-                    estimated_impact=init_data.get("estimated_impact"),
-                )
-                db.add(initiative)
-                await db.flush()
-                initiative_ids.append(initiative.id)
-
+        checkin, tell = await _record_checkin(db, agent_id, raw_response, had_error)
         await db.commit()
         await db.refresh(checkin)
-        logger.info(f"Check-in complete for agent {agent_id}: {checkin.id}")
+        tell()
+        return checkin
 
-        # ── Post-check-in notifications via WebSocket ──
+
+async def _checkin_steps(flow: automations.Flow) -> None:
+    answer = await flow.agent("checkin", flow.source_id, flow.state["prompt"])
+    told = []
+
+    async def apply(db):
+        told.append((await _record_checkin(db, flow.source_id, answer.text, not answer.ok))[1])
+
+    await flow.finish("succeeded" if answer.ok else "failed", None if answer.ok else answer.text, apply)
+    told[0]()
+
+
+automations.STEPS["checkin"] = _checkin_steps
+
+
+async def _record_checkin(db, agent_id: str, raw_response: str, had_error: bool):
+    """Save what the agent reported: (the record, a function that tells open pages). The caller commits."""
+    _, goals, tasks = await _load_checkin(db, agent_id)
+    # Parse JSON from response
+    parsed: dict = {}
+    try:
+        # Strip markdown fences if present
+        text = raw_response.strip()
+        if text.startswith("```"):
+            text = text.split("```")[1]
+            if text.startswith("json"):
+                text = text[4:]
+        parsed = json.loads(text)
+    except Exception:
+        logger.warning(f"Could not parse check-in JSON for agent {agent_id}")
+        parsed = {}
+
+    stuck_items = _detect_stuck(list(tasks))
+
+    # Build check-in record
+    checkin = AgentCheckIn(
+        agent_id=agent_id,
+        summary=parsed.get("summary", raw_response[:500] if raw_response else "Check-in completed."),
+        goals_reviewed=parsed.get("goals_reviewed", []),
+        tasks_reviewed=parsed.get("tasks_reviewed", []),
+        blockers=parsed.get("blockers", []),
+        proposed_actions=parsed.get("proposed_actions", []),
+        stuck_items=stuck_items,
+        proposed_initiatives=parsed.get("proposed_initiatives", []),
+        had_error=had_error,
+        raw_response=raw_response[:5000] if raw_response else None,
+    )
+    db.add(checkin)
+    await db.flush()
+    await db.refresh(checkin)
+
+    # ── Auto-sync: write agent's goal progress back to the goal records ──
+    goals_by_id = {g.id: g for g in goals}
+    for gr in parsed.get("goals_reviewed", []):
+        gid = gr.get("goal_id", "")
+        if gid in goals_by_id:
+            goal_obj = goals_by_id[gid]
+            note_text = gr.get("progress", "")
+            if note_text:
+                entry = {
+                    "note": note_text,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "source": "checkin",
+                }
+                goal_obj.progress_notes = list(goal_obj.progress_notes or []) + [entry]
+
+            # If agent reports completed, create an approval request instead of auto-completing
+            su = gr.get("status_update", "")
+            if su == "completed":
+                from app.models.approval_request import ApprovalRequest
+                approval = ApprovalRequest(
+                    title=f"Goal Completion: {goal_obj.title}",
+                    description=(
+                        f"Agent self-reported this goal as completed during check-in.\n\n"
+                        f"**Agent's progress note:** {note_text}\n\n"
+                        f"**Success Criteria:** {goal_obj.success_criteria or 'Not specified'}"
+                    ),
+                    category="goal_completion",
+                    risk_level="low",
+                    context={"goal_id": gid, "goal_title": goal_obj.title, "checkin_id": checkin.id},
+                    action_payload={"action": "complete_goal", "goal_id": gid},
+                    requester_agent_id=agent_id,
+                )
+                db.add(approval)
+
+    # ── Save proposed initiatives ──
+    initiative_ids = []
+    for init_data in parsed.get("proposed_initiatives", []):
+        if isinstance(init_data, dict) and init_data.get("title"):
+            initiative = AgentInitiative(
+                agent_id=agent_id,
+                checkin_id=checkin.id,
+                title=init_data.get("title", ""),
+                description=init_data.get("description"),
+                rationale=init_data.get("rationale"),
+                proposed_actions=init_data.get("proposed_actions", []),
+                estimated_impact=init_data.get("estimated_impact"),
+            )
+            db.add(initiative)
+            await db.flush()
+            initiative_ids.append(initiative.id)
+
+    def tell() -> None:
+        logger.info(f"Check-in complete for agent {agent_id}: {checkin.id}")
         try:
             from app.api.websocket import manager
             import asyncio
@@ -315,11 +335,44 @@ async def run_checkin(agent_id: str) -> AgentCheckIn:
         except Exception as e:
             logger.debug(f"WebSocket notification failed (non-critical): {e}")
 
-        return checkin
+    return checkin, tell
 
 
-async def fire_trigger(trigger_id: str, payload: dict | None = None) -> dict:
-    """Execute an agent trigger (webhook or manual fire)."""
+async def _start_trigger(db, trigger: AgentTrigger, payload: dict | None, scheduled: bool) -> dict:
+    prompt = trigger.prompt_template.replace("{payload}", json.dumps(payload, indent=2) if payload else "{}")
+
+    async def prepare(db):
+        conversation = Conversation(agent_id=trigger.agent_id, title=f"Webhook: {prompt[:80]}", source="webhook")
+        db.add(conversation)
+        await db.flush()
+        return {"agent": trigger.agent_id, "prompt": prompt, "conversation": conversation.id}
+
+    started = await automations.start(
+        "trigger", trigger.id, trigger.name, {}, user_id=trigger.owner_user_id, prepare=prepare,
+        private=await agents_are_private(db, [trigger.agent_id]), unless_running=scheduled,
+        key=automations.this_minute("trigger", trigger.id) if scheduled else None)
+    return {"started": started}
+
+
+async def _trigger_steps(flow: automations.Flow) -> None:
+    state = flow.state
+    answer = await flow.agent("prompt", state["agent"], state["prompt"], conversation_id=state["conversation"])
+
+    async def apply(db):
+        if trigger := await db.get(AgentTrigger, flow.source_id):
+            trigger.last_fired_at = datetime.now(timezone.utc).isoformat()
+            trigger.fire_count = (trigger.fire_count or 0) + 1
+            trigger.last_output = answer.text[:2000] or None if answer.ok else None
+            trigger.last_error = None if answer.ok else answer.text
+
+    await flow.finish("succeeded" if answer.ok else "failed", None if answer.ok else answer.text, apply)
+
+
+automations.STEPS["trigger"] = _trigger_steps
+
+
+async def fire_trigger(trigger_id: str, payload: dict | None = None, scheduled: bool = False) -> dict:
+    """Execute an agent trigger. A new one runs durably: it is only started here."""
     # Phase 1: Load trigger + agent data, then release the DB session
     async with async_session_factory() as db:
         trigger = await db.get(AgentTrigger, trigger_id)
@@ -329,6 +382,9 @@ async def fire_trigger(trigger_id: str, payload: dict | None = None) -> dict:
         agent = await db.get(Agent, trigger.agent_id)
         if not agent:
             return {"error": "Agent not found"}
+
+        if automations.wanted(trigger.enforce_approvals):
+            return await _start_trigger(db, trigger, payload, scheduled)
 
         agent_id = trigger.agent_id
         prompt_template = trigger.prompt_template

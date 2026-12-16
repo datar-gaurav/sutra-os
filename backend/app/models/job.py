@@ -30,6 +30,7 @@ class Job(Base):
     is_active = Column(Boolean, default=True)
     # Actions of its agents need approval. Rows from before S3 have false (db_migrations.py).
     enforce_approvals = Column(Boolean, nullable=False, default=True)
+    owner_user_id = Column(String(36), nullable=True)  # who is asked for approvals; see core/automations.py
     
     last_run_at = Column(DateTime, nullable=True)
     last_run_status = Column(String, nullable=True) # 'running', 'success', 'failed'
