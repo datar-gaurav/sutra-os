@@ -15,6 +15,7 @@ from collections import Counter
 import pytest
 from aiohttp import web
 
+from app.config import settings
 from app.core.agent_manager import agent_manager
 from app.core.runs import store
 from app.core.system_settings import sys_settings
@@ -71,7 +72,8 @@ async def test_random_crashes_freezes_and_cancels(env):  # noqa: F811
     def spawn():
         return subprocess.Popen([sys.executable, "-m", "tests.runs_support", "slow", url, str(env.log)],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                env={**os.environ, "RUN_SETTINGS": json.dumps(overrides)})
+                                env={**os.environ, "RUN_SETTINGS": json.dumps(overrides),
+                                     "ENCRYPTION_KEY": settings.encryption_key})
 
     children, frozen = [spawn() for _ in range(3)], []
     try:

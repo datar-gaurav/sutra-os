@@ -18,7 +18,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from sqlalchemy import select
 
-from app.core import action_approvals, action_policy
+from app.core import action_approvals, action_policy, vault
 from app.core.execution_profile import outside_limit
 from app.core.read_only_tools import is_read_only
 from app.core.redact import redact, redact_text
@@ -58,6 +58,15 @@ class NotDurable(UnsafeToRetry):
 
 def _text(content: Any) -> str:
     return content if isinstance(content, str) else json.dumps(content, default=str)
+
+
+def _seal(result: dict | None) -> dict | None:
+    """What the tool returned is replayed to the model after a crash, so it is kept whole, but encrypted."""
+    return {"sealed": vault.seal(json.dumps(result, default=str).encode()).decode()} if result else result
+
+
+def _unseal(result: dict | None) -> dict | None:
+    return json.loads(vault.unseal(result["sealed"].encode())) if result and "sealed" in result else result
 
 
 def _base_length(messages: list[BaseMessage]) -> int:
@@ -102,7 +111,7 @@ class DurableTurn(TurnRun):
         """What the model said in the steps saved so far. Text streamed after them will be said again."""
         saved = await self.saver.latest()
         messages = (saved.checkpoint["channel_values"].get("messages") or []) if saved else []
-        return "".join(message_text(m) for m in messages[_base_length(messages):] if isinstance(m, AIMessage))
+        return "".join(redact_text(message_text(m)) for m in messages[_base_length(messages):] if isinstance(m, AIMessage))
 
     # ── TurnRun ──────────────────────────────────────────────────────────
 
@@ -231,7 +240,7 @@ class DurableTurn(TurnRun):
             elif effect.status == "resolved":
                 return self._message(call, _RESOLVED[effect.resolution])
             elif effect.status == "returned" or effect.status == "failed" and not read_only:
-                saved = effect.result or {"content": "The result wasn't saved."}
+                saved = _unseal(effect.result) or {"content": "The result wasn't saved."}
                 return self._message(call, saved.get("content", ""), saved.get("status", "success"))
             elif read_only and effect.read_only:
                 effect.status, effect.lease_token = "intended", self.lease.token
@@ -284,7 +293,7 @@ class DurableTurn(TurnRun):
                 effect = (await db.execute(
                     select(RunEffect).where(RunEffect.run_id == run.id, RunEffect.call_key == key)
                 )).scalar_one()
-                effect.status, effect.result = status, result
+                effect.status, effect.result = status, _seal(result)
                 store.add_event(db, run, "tool_end",
                                 {"effect_id": effect.id, "tool": effect.tool, "status": status},
                                 redact_text(_text((result or {}).get("content", "")))[:_MAX_EVENT_CHARS])

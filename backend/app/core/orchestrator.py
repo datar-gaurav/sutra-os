@@ -11,6 +11,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.redact import redact_text
 from app.core.execution_profile import (
     agent_is_private,
     capability_granted,
@@ -542,7 +543,7 @@ class Orchestrator:
                     )
 
                 # Cache the response (if appropriate)
-                if cacheable and not no_text:
+                if cacheable and not no_text and redact_text(ai_content) == ai_content:
                     await prompt_cache.set(model_name, msg_dicts, ai_content)
 
                 # Record heartbeat for watchdog
@@ -1178,8 +1179,12 @@ class Orchestrator:
     ) -> None:
         """Persist an ExecutionTrace record. Silently swallows errors."""
         try:
+            from app.core.redact import redact, redact_text
             from app.models.trace import ExecutionTrace
 
+            input_message, output_message, error_message = (
+                redact_text(str(t)) if t else t for t in (input_message, output_message, error_message))
+            tool_calls = redact(tool_calls) if tool_calls else tool_calls
             trace = ExecutionTrace(
                 agent_id=agent_id,
                 request_id=get_request_id() or None,

@@ -284,10 +284,6 @@ async def _send_job_telegram(chat_id: str, job_name: str, output: str):
         return
 
     try:
-        # Temporary debug logging to verify prompt respect
-        with open("/tmp/last_job_output.txt", "w") as f:
-            f.write(output)
-            
         message = f"✅ *Job Completed: {job_name}*\n\n{output}"
         # Truncate if too long (Telegram limit is 4096)
         if len(message) > 4000:

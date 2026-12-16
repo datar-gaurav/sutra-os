@@ -15,12 +15,23 @@ from langgraph.checkpoint.base import (
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
+from app.core import vault
 from app.core.runs import store
 from app.models.agent_run import RunCheckpoint, RunCheckpointWrite
 
 
+_SEALED = "sealed:"
+
+
+class StepsUnreadable(RuntimeError):
+    """The saved steps were encrypted with another ENCRYPTION_KEY."""
+
+
 class RunSaver(BaseCheckpointSaver):
     """Saves one run's state. Writes need the run's current lease.
+
+    The state holds exact tool arguments and results, which an approved action needs
+    unchanged. So it isn't redacted but encrypted.
 
     Versions are kept inside the checkpoint, each stored whole: a turn has few
     steps, and the rows are deleted when the run ends.
@@ -29,6 +40,18 @@ class RunSaver(BaseCheckpointSaver):
     def __init__(self, lease: store.Lease):
         super().__init__()
         self.lease = lease
+
+    def _pack(self, value: Any) -> tuple[str, bytes]:
+        kind, data = self.serde.dumps_typed(value)
+        return _SEALED + kind, vault.seal(data)
+
+    def _unpack(self, kind: str, data: bytes) -> Any:
+        if kind.startswith(_SEALED):
+            try:
+                kind, data = kind.removeprefix(_SEALED), vault.unseal(data)
+            except ValueError as e:
+                raise StepsUnreadable("The run's saved steps can't be decrypted. Was ENCRYPTION_KEY changed or not set?") from e
+        return self.serde.loads_typed((kind, data))  # rows from before this was added aren't sealed
 
     def _config(self, thread: str, ns: str, checkpoint_id: str) -> dict:
         return {"configurable": {"thread_id": thread, "checkpoint_ns": ns, "checkpoint_id": checkpoint_id}}
@@ -43,10 +66,10 @@ class RunSaver(BaseCheckpointSaver):
         )).scalars()
         return CheckpointTuple(
             config=self._config(row.thread_id, row.checkpoint_ns, row.checkpoint_id),
-            checkpoint=self.serde.loads_typed((row.kind, row.data)),
-            metadata=self.serde.loads_typed((row.meta_kind, row.meta)),
+            checkpoint=self._unpack(row.kind, row.data),
+            metadata=self._unpack(row.meta_kind, row.meta),
             parent_config=self._config(row.thread_id, row.checkpoint_ns, row.parent_id) if row.parent_id else None,
-            pending_writes=[(w.task_id, w.channel, self.serde.loads_typed((w.kind, w.data))) for w in writes],
+            pending_writes=[(w.task_id, w.channel, self._unpack(w.kind, w.data)) for w in writes],
         )
 
     def _query(self, config: dict | None):
@@ -89,8 +112,8 @@ class RunSaver(BaseCheckpointSaver):
     async def aput(self, config: dict, checkpoint: Any, metadata: Any, new_versions: Any) -> dict:
         conf = config["configurable"]
         thread, ns = conf["thread_id"], conf.get("checkpoint_ns", "")
-        kind, data = self.serde.dumps_typed(checkpoint)
-        meta_kind, meta = self.serde.dumps_typed(get_checkpoint_metadata(config, metadata))
+        kind, data = self._pack(checkpoint)
+        meta_kind, meta = self._pack(get_checkpoint_metadata(config, metadata))
         async with store.fenced(self.lease) as (db, run):
             await db.execute(insert(RunCheckpoint).values(
                 run_id=run.id, thread_id=thread, checkpoint_ns=ns, checkpoint_id=checkpoint["id"],
@@ -103,7 +126,7 @@ class RunSaver(BaseCheckpointSaver):
         conf = config["configurable"]
         rows = []
         for i, (channel, value) in enumerate(writes):
-            kind, data = self.serde.dumps_typed(value)
+            kind, data = self._pack(value)
             rows.append({
                 "run_id": self.lease.run_id, "thread_id": conf["thread_id"], "checkpoint_ns": conf.get("checkpoint_ns", ""),
                 "checkpoint_id": conf["checkpoint_id"], "task_id": task_id, "idx": WRITES_IDX_MAP.get(channel, i),

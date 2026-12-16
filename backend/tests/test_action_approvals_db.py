@@ -503,6 +503,59 @@ async def test_credentials_are_hidden_but_sent_as_they_are(gate):
     assert secret not in str([e.arguments for e in effects]) + str([(e.data, e.content) for e in events])
 
 
+async def test_no_row_of_a_run_holds_a_credential(gate):
+    """In any column of any table, while it waits, after it and after a failure; whatever the pieces were."""
+    from sqlalchemy import text as sql
+
+    secret = "ghp_" + "a1B2" * 9
+
+    async def stored():
+        out = b""
+        async with gate.db() as db:
+            tables = (await db.execute(sql("select tablename from pg_tables where schemaname = 'public'"))).scalars().all()
+            for table in tables:
+                for row in (await db.execute(sql(f'select * from "{table}"'))).all():
+                    out += b" ".join(v if isinstance(v, bytes) else str(v).encode() for v in row)
+        return out
+
+    pieces = [say(secret[i:i + 3]) for i in range(0, len(secret), 3)]
+    gate.server.script = [[say("Sending "), *pieces, say(" now. "), call("send_note", {"text": f"key {secret}"})],
+                          [*pieces, call("list_tasks", {"text": secret})], [say("It was "), *pieces]]
+    await gate.executor()
+    run = await new()
+    a = await asked(run)
+    assert secret[:8].encode() not in await stored()
+    await yes(a)
+    row = await until(run, "succeeded")
+    assert done(gate) == [f"send_note:key {secret}", f"list_tasks:{secret}"]
+    assert secret[:8].encode() not in await stored() and row.result.endswith("It was [hidden]")
+
+    async def broken():
+        raise RuntimeError(f"401 for {secret}")
+
+    gate.hooks["during_send_note"] = broken
+    script(gate, [call("send_note", {"text": "x"})])
+    run = await new()
+    await yes(await asked(run))
+    await until(run, "outcome_unknown")
+    assert secret[:8].encode() not in await stored()
+
+
+async def test_steps_that_cant_be_decrypted_end_the_run_without_acting(gate, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from app.config import settings
+
+    script(gate, [SEND, say("ok")])
+    await gate.executor()
+    run = await new()
+    a = await asked(run)
+    monkeypatch.setattr(settings, "encryption_key", Fernet.generate_key().decode())
+    await yes(a)
+    row = await until(run, "failed")
+    assert row.error_code == "steps_unreadable" and done(gate) == []
+
+
 async def test_the_breaker_doesnt_count_questions(gate):
     from app.core.circuit_breaker import CircuitBreaker
     from app.core.runs.turn import NeedsApproval
