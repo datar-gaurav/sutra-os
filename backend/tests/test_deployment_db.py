@@ -177,8 +177,9 @@ def test_a_forgotten_setting_counts_as_private(env):
 
 
 def test_worker_refuses_to_start_unprotected(env):
-    code = "from app.worker import celery_app\nfrom celery.signals import worker_init\nworker_init.send(sender=None)\nprint('GOING ON')"
-    good = _run(env, ["-c", code], DEPLOYMENT_PROFILE="")  # no tables yet, so no settings
+    code = WORKER
+    soon = "import app.worker\napp.worker._WAIT_FOR_MIGRATION_SECONDS = 1\n"
+    good = _run(env, ["-c", soon + code], DEPLOYMENT_PROFILE="")  # still no tables, so no settings
     assert good.returncode != 0 and "GOING ON" not in good.stdout and "Refusing to start" in good.stderr
     started, _ = _serve(env, "asyncio", DEPLOYMENT_PROFILE="private_local")
     assert started
@@ -187,3 +188,35 @@ def test_worker_refuses_to_start_unprotected(env):
     assert "GOING ON" in ok.stdout and ok.returncode == 0, ok.stderr[-2000:]
     bad = _run(env, ["-c", code], DEPLOYMENT_PROFILE="private_local", CELERY_BROKER_URL="redis://8.8.8.8/0")
     assert bad.returncode != 0 and "GOING ON" not in bad.stdout
+
+
+WORKER = "from app.worker import celery_app\nfrom celery.signals import worker_init\nworker_init.send(sender=None)\nprint('GOING ON')"
+MIGRATE = """
+import asyncio
+from app import models
+from app.db.session import engine
+from app.models.base import Base
+async def main():
+    async with engine.begin() as c: await c.run_sync(Base.metadata.create_all)
+asyncio.run(main())
+"""
+
+
+def test_worker_waits_for_the_backend_to_update_the_database(env):
+    """Compose starts both at once. The worker isn't restarted, so it mustn't give up."""
+    cwd = env.pop("cwd")
+    worker = subprocess.Popen([sys.executable, "-c", WORKER], env=env, cwd=cwd, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        assert any("Waiting" in line for line in iter(worker.stdout.readline, ""))
+        subprocess.run([sys.executable, "-c", MIGRATE], env=env, cwd=cwd, check=True, timeout=60)
+        assert "GOING ON" in worker.communicate(timeout=60)[0] and worker.returncode == 0
+    finally:
+        worker.kill()
+
+
+def test_worker_waits_for_nothing_else(env):
+    cwd = env.pop("cwd")
+    env["DATABASE_URL"] = "postgresql+asyncpg://nobody@127.0.0.1:1/x"
+    done = subprocess.run([sys.executable, "-c", WORKER], env=env, cwd=cwd, text=True, capture_output=True, timeout=60)
+    assert done.returncode != 0 and "Refusing to start" in done.stderr and "Waiting" not in done.stdout
