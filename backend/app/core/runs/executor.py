@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
+from app.core import action_approvals, action_policy
 from app.core.agent_manager import agent_manager
 from app.core.execution_profile import (
     agent_is_private,
@@ -23,8 +24,10 @@ from app.core.execution_profile import (
 )
 from app.core.orchestrator import orchestrator
 from app.core.priority import background_scope
+from app.core.redact import StreamRedactor, redact_text
 from app.core.runs import conversation, store
-from app.core.runs.turn import DurableTurn, NotDurable, OutcomeUnknown, RunStopped
+from app.core.runs.checkpoints import StepsUnreadable
+from app.core.runs.turn import DurableTurn, NeedsApproval, NotDurable, OutcomeUnknown, RunStopped
 from app.core.thinking import VOICE, request_kind
 from app.models.agent_run import AgentRun, RunEvent
 from app.models.user import User
@@ -46,13 +49,14 @@ class Refused(Exception):
 
 
 class Reply:
-    """The text streamed so far, stored as events in small batches."""
+    """The text streamed so far, stored as events in small batches and without credentials."""
 
     def __init__(self, turn: DurableTurn):
         self.lease = turn.lease
         self._turn = turn
         self._later: asyncio.Task | None = None
         self.parts: list[tuple[int, str]] = []
+        self._hide = StreamRedactor()  # holds the end back while it could be part of a credential
         self._buffer = ""
         self._lock = asyncio.Lock()
         self._flushed = 0.0
@@ -90,7 +94,7 @@ class Reply:
             run.safe_seq = run.last_seq
 
     async def add(self, piece: str) -> None:
-        self._buffer += piece
+        self._buffer += self._hide.feed(piece)
         if time.monotonic() - self._flushed >= _FLUSH_SECONDS:
             await self.flush()
         elif self._later is None or self._later.done():
@@ -119,10 +123,15 @@ class Reply:
             self.parts.append((seq, piece))
             self._flushed = time.monotonic()
 
+    async def finish(self) -> None:
+        """The model's message is complete: a tool or the end of the turn comes next."""
+        self._buffer += self._hide.finish()
+        await self.flush()
+
     async def reset(self) -> None:
         """A fallback model starts its answer again."""
         async with self._lock:
-            self._buffer = ""
+            self._buffer, self._hide = "", StreamRedactor()
             async with store.fenced(self.lease) as (db, run):
                 keep = run.safe_seq
                 store.add_event(db, run, "text_reset", {"keep_text_through_seq": keep})
@@ -167,13 +176,16 @@ class RunExecutor:
         while True:
             try:
                 self._wake.clear()
+                if await action_approvals.expire():
+                    continue
                 if await self.claim_one():
                     continue
                 if self._purged_at is None or time.time() - self._purged_at > _PURGE_EVERY_SECONDS:
                     self._purged_at = time.time()  # wall clock: the monotonic one stops during sleep
                     await store.purge()
                 try:
-                    await asyncio.wait_for(self._wake.wait(), _POLL_SECONDS)
+                    async with asyncio.timeout(_POLL_SECONDS):  # not wait_for: on 3.11 it can swallow a cancel
+                        await self._wake.wait()
                 except asyncio.TimeoutError:
                     pass
             except asyncio.CancelledError:
@@ -208,7 +220,7 @@ class RunExecutor:
 
     async def _run(self, run: AgentRun, turn: DurableTurn) -> None:
         reply = Reply(turn)
-        turn.before_event = reply.flush
+        turn.before_event = reply.finish
         drive = asyncio.create_task(self._drive(run, turn, reply))
         watch = asyncio.create_task(self._watch(turn, drive))
         await asyncio.wait([drive])
@@ -252,7 +264,8 @@ class RunExecutor:
                         return
                 changed.clear()
                 try:
-                    await asyncio.wait_for(changed.wait(), 0.2 if stopping_since else interval)
+                    async with asyncio.timeout(0.2 if stopping_since else interval):  # not wait_for: on 3.11 it can swallow a cancel
+                        await changed.wait()
                 except asyncio.TimeoutError:
                     pass
 
@@ -286,7 +299,10 @@ class RunExecutor:
             return reply.text if reply.text.strip() else done
         request = run.request or {}
         voice = request_kind(VOICE) if request.get("input_mode") == "voice" else nullcontext()
-        with (background_scope() if run.background else nullcontext()), voice, profile_scope(private), \
+        origin = (action_policy.AUTONOMOUS if run.background else
+                  action_policy.SPOKEN if request.get("input_mode") == "voice" else action_policy.TYPED)
+        with action_policy.origin_scope(origin), action_policy.enforced_scope(run.enforced), \
+                (background_scope() if run.background else nullcontext()), voice, profile_scope(private), \
                 (capability_limit(limit) if limit is not None else nullcontext()), \
                 tool_limit([] if request.get("tentative") else
                            turn_allowlist(request.get("input_mode"), request.get("tool_allowlist"))):
@@ -312,7 +328,7 @@ class RunExecutor:
                         await reply.reset()
                     elif chunk["type"] == "error":
                         error = chunk["content"]
-                await reply.flush()
+                await reply.finish()
         if turn.problem:
             raise turn.problem
         if error:
@@ -350,7 +366,8 @@ class RunExecutor:
                 if now is None or not now.tentative:
                     return
                 try:
-                    await asyncio.wait_for(changed.wait(), _POLL_SECONDS)
+                    async with asyncio.timeout(_POLL_SECONDS):  # not wait_for: on 3.11 it can swallow a cancel
+                        await changed.wait()
                 except asyncio.TimeoutError:
                     pass
 
@@ -371,20 +388,28 @@ class RunExecutor:
             status = "queued"
         elif isinstance(problem, store.LeaseLost):
             raise problem
+        elif isinstance(problem, NeedsApproval):
+            status = "waiting_approval"
         elif isinstance(problem, OutcomeUnknown):
             status, code, error = "outcome_unknown", "outcome_unknown", f"Stopped: {problem}."
         elif isinstance(problem, NotDurable):
             status, code, error = "failed", "not_durable", str(problem)
         elif isinstance(problem, Refused):
             status, code, error = "failed", problem.code, str(problem)
+        elif isinstance(problem, StepsUnreadable):
+            status, code, error = "failed", "steps_unreadable", str(problem)
         elif problem is not None:
             logger.error("Run %s failed: %s", run.id, type(problem).__name__)
             status, code, error = "failed", "internal", f"The run failed ({type(problem).__name__})."
 
         text = reply.text if status != "succeeded" else drive.result()
+        text = redact_text(text) if text else text
+        error = redact_text(error) if error else error  # may quote what the model or a tool said
         extract = False
         async with store.fenced(turn.lease) as (db, locked):
-            ended = status not in ("paused", "queued")
+            if status == "waiting_approval" and not await action_approvals.still_pending(db, problem.ids):
+                status = "queued"  # answered before the run had stopped
+            ended = status not in ("paused", "queued", "waiting_approval")
             if ended and locked.conversation_id and not locked.tentative:
                 await conversation.save_request(db, locked)  # a tentative run that was confirmed meanwhile
                 extract = await conversation.save_reply(db, locked, status, text, error)
@@ -394,6 +419,19 @@ class RunExecutor:
                 await conversation.forget(db, locked)
         if extract:
             await conversation.extract(run, text)
+        if status == "waiting_approval" and not run.private:
+            await _tell_telegram(run, problem.ids)
+
+
+async def _tell_telegram(run: AgentRun, ids: set[str]) -> None:
+    try:
+        from app.integrations.telegram_bot import notify_action_approval
+
+        for approval in await action_approvals.list_open(run.user_id, run.id):
+            if approval.id in ids:
+                await notify_action_approval(approval)
+    except Exception as e:
+        logger.warning("Telegram wasn't told about an approval: %s", type(e).__name__)
 
 
 run_executor = RunExecutor()

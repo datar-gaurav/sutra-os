@@ -1,6 +1,8 @@
 """Enhanced workflow execution engine supporting conditional, parallel, approval gate, and loop nodes."""
 
 import asyncio
+import hashlib
+import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -203,12 +205,19 @@ async def execute_workflow_enhanced(
     initial_input: str = "",
     current_depth: int = 0,
     progress_callback: Callable[[list], Any] | None = None,
+    resume: list[dict] | None = None,
 ) -> dict[str, Any]:
     """Execute a workflow; see ``_execute_workflow`` for the node types.
 
     One agent's output feeds the next node, so a workflow with a private agent
     in it runs under private_local from start to finish.
+
+    At an approval gate the state is saved with the request: one frame for this
+    workflow, then one for each sub-workflow down to the gate. Its approval comes back
+    as ``resume`` and continues that one execution, so nothing before the gate runs twice
+    and the approval can't serve another execution.
     """
+    from app.core.action_policy import enforced_scope
     from app.core.execution_profile import agents_are_private, profile_scope
     from app.db.session import async_session_factory
     from app.models.workflow import Workflow
@@ -217,8 +226,30 @@ async def execute_workflow_enhanced(
         workflow = await db.get(Workflow, workflow_id)
         ids = _agent_ids_in(workflow.definition or {}) if workflow else set()
         private = await agents_are_private(db, ids)
-    with profile_scope(private):
-        return await _execute_workflow(workflow_id, initial_input, current_depth, progress_callback)
+        enforce = bool(workflow and workflow.enforce_approvals)
+    with profile_scope(private), enforced_scope(enforce):
+        result = await _execute_workflow(workflow_id, initial_input, current_depth, progress_callback, resume)
+    if current_depth == 0 and (gate := result.pop("gate", None)):
+        await _ask_at_gate(workflow_id, gate)
+    return result
+
+
+async def _ask_at_gate(workflow_id: str, gate: dict) -> None:
+    from app.db.session import async_session_factory
+    from app.models.approval_request import ApprovalRequest, ApprovalStatus
+
+    inner = gate["frames"][-1]
+    async with async_session_factory() as db:
+        db.add(ApprovalRequest(
+            workflow_id=workflow_id, node_id=inner["node_id"], title=gate["title"], description=gate["description"],
+            context={"input": gate["input"], "results_so_far": inner["results"], "execution": gate["frames"]},
+            status=ApprovalStatus.pending.value,
+        ))
+        await db.commit()
+
+
+def _fingerprint(definition: dict) -> str:
+    return hashlib.sha256(json.dumps(definition, sort_keys=True, default=str).encode()).hexdigest()
 
 
 async def _execute_workflow(
@@ -226,6 +257,7 @@ async def _execute_workflow(
     initial_input: str = "",
     current_depth: int = 0,
     progress_callback: Callable[[list], Any] | None = None,
+    resume: list[dict] | None = None,
 ) -> dict[str, Any]:
     """
     Enhanced workflow executor supporting:
@@ -245,7 +277,6 @@ async def _execute_workflow(
     """
     from app.db.session import async_session_factory
     from app.models.workflow import Workflow
-    from app.models.approval_request import ApprovalRequest, ApprovalStatus
 
     if current_depth > 10:
         return {
@@ -294,7 +325,22 @@ async def _execute_workflow(
     # Track parallel fan-in: node -> list of inputs gathered
     parallel_inputs: dict[str, list[str]] = {}
 
+    here = resume[0] if resume else None
+    if here:
+        if here["workflow_id"] != workflow_id or here["definition"] != _fingerprint(definition):
+            log(None, "error", "The workflow was changed after the approval was asked for. Start it again.")
+            return {"status": "failed", "logs": logs, "results": {}, "final_output": ""}
+        initial_input, results = here["initial_input"], dict(here["results"])
+        skipped, parallel_inputs = set(here["skipped"]), dict(here["parallel_inputs"])
+
+    def frame(node_id: str) -> dict:
+        return {"workflow_id": workflow_id, "node_id": node_id, "definition": _fingerprint(definition),
+                "initial_input": initial_input, "results": dict(results), "skipped": sorted(skipped),
+                "parallel_inputs": dict(parallel_inputs)}
+
     for node_id in exec_order:
+        if here and node_id in here["results"]:
+            continue  # done before the gate
         if node_id in skipped:
             log(node_id, "info", f"Skipping node {node_id} (pruned by conditional)")
             continue
@@ -363,6 +409,10 @@ async def _execute_workflow(
             # Fan-out: execute all direct successors concurrently
             child_ids = [tgt for (tgt, _) in successors.get(node_id, [])]
             log(node_id, "info", f"Parallel node '{data.get('label', node_id)}': fan-out to {child_ids}")
+            if any(node_map.get(c, {}).get("type") == "approval_gate" for c in child_ids):
+                # It would be passed without asking anyone.
+                log(node_id, "error", "An approval gate can't come directly after a parallel node.")
+                return {"status": "failed", "logs": logs, "results": results, "final_output": ""}
 
             async def run_branch(child_id: str) -> tuple[str, str]:
                 child_node = node_map.get(child_id, {})
@@ -396,37 +446,15 @@ async def _execute_workflow(
         # ─── APPROVAL GATE ────────────────────────────────────────────────────
         elif node_type == "approval_gate":
             title = data.get("label", "Workflow Approval Required")
-            description = data.get("description", "")
-            log(node_id, "info", f"Approval gate '{title}': checking for existing approval")
-
-            async with async_session_factory() as db:
-                from sqlalchemy import select
-                # Look for an already-approved request for this workflow+node
-                stmt = select(ApprovalRequest).where(
-                    ApprovalRequest.workflow_id == workflow_id,
-                    ApprovalRequest.node_id == node_id,
-                    ApprovalRequest.status == ApprovalStatus.approved.value,
-                )
-                existing = (await db.execute(stmt)).scalars().first()
-
-                if existing:
-                    log(node_id, "success", "Approval already granted by reviewer. Continuing.")
-                    results[node_id] = input_text
-                else:
-                    # Create a pending approval request
-                    req = ApprovalRequest(
-                        workflow_id=workflow_id,
-                        node_id=node_id,
-                        title=title,
-                        description=description or f"Workflow paused at '{title}'. Review and approve to continue.",
-                        context={"input": input_text, "results_so_far": results},
-                        status=ApprovalStatus.pending.value,
-                    )
-                    db.add(req)
-                    await db.commit()
-                    log(node_id, "warning",
-                        f"Workflow paused — approval required. Request ID: {req.id}")
-                    return {"status": "waiting_approval", "logs": logs, "results": results, "final_output": ""}
+            if here and here["node_id"] == node_id and len(resume) == 1:
+                log(node_id, "success", "Approved by the reviewer. Continuing.")
+                results[node_id] = input_text
+            else:
+                log(node_id, "warning", f"Workflow paused at '{title}' — approval required.")
+                gate = {"title": title, "input": input_text, "frames": [frame(node_id)],
+                        "description": data.get("description")
+                        or f"Workflow paused at '{title}'. Review and approve to continue."}
+                return {"status": "waiting_approval", "logs": logs, "results": results, "final_output": "", "gate": gate}
 
         # ─── LOOP ─────────────────────────────────────────────────────────────
         elif node_type == "loop":
@@ -545,14 +573,18 @@ async def _execute_workflow(
             sub_id = data.get("workflow_id", "")
             log(node_id, "info", f"Sub-workflow node '{data.get('label', node_id)}': executing {sub_id}")
             
-            sub_result = await execute_workflow_enhanced(sub_id, initial_input=input_text, current_depth=current_depth + 1)
+            within = resume[1:] if here and here["node_id"] == node_id else None
+            sub_result = await execute_workflow_enhanced(
+                sub_id, initial_input=input_text, current_depth=current_depth + 1, resume=within)
             
             # Merge logs
             for sl in sub_result.get("logs", []):
                 logs.append({**sl, "message": f"[{data.get('label', node_id)}] {sl['message']}"})
                 
             if sub_result["status"] == "waiting_approval":
-                return {"status": "waiting_approval", "logs": logs, "results": results, "final_output": ""}
+                gate = sub_result["gate"]
+                gate["frames"].insert(0, frame(node_id))
+                return {"status": "waiting_approval", "logs": logs, "results": results, "final_output": "", "gate": gate}
             
             if sub_result["status"] == "failed":
                 results[node_id] = "[Sub-workflow failed]"

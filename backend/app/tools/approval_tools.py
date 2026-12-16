@@ -13,24 +13,6 @@ logger = logging.getLogger(__name__)
 
 APPROVAL_TOOL_IDS = {"request_approval"}
 
-# Risk levels ordered from lowest to highest
-_RISK_ORDER = {"low": 0, "medium": 1, "high": 2, "critical": 3}
-
-
-def _should_auto_approve(risk_level: str, auto_approve_below: str | None) -> bool:
-    """Return True if this risk level qualifies for automatic approval.
-
-    auto_approve_below="low"    → auto-approve only "low" risk
-    auto_approve_below="medium" → auto-approve "low" and "medium" risk
-    auto_approve_below=None     → never auto-approve
-    """
-    if not auto_approve_below:
-        return False
-    threshold = _RISK_ORDER.get(auto_approve_below, -1)
-    level = _RISK_ORDER.get(risk_level, 99)
-    return level <= threshold
-
-
 def create_approval_tools(agent_id: str):
     """Create approval tools bound to a specific agent as the requester."""
 
@@ -55,8 +37,8 @@ def create_approval_tools(agent_id: str):
         - destructive: deletes data, files, or makes irreversible changes
         - strategic: major decisions affecting product direction or organization
 
-        If the agent has auto-approval enabled for the given risk level,
-        the action will be approved automatically without human intervention.
+        An approval starts the prompt in action_payload as a task of yours. It doesn't
+        approve single actions: those are shown to the user one by one, with their exact content.
 
         Args:
             title: Short title for the approval request (max 300 chars).
@@ -68,7 +50,7 @@ def create_approval_tools(agent_id: str):
             risk_assessment: What could go wrong if this proceeds.
             recommended_action: What you recommend the human approve.
             action_payload: JSON string with the action to execute if approved.
-                            Format: {"type": "run_prompt", "prompt": "...", "agent_id": "..."}
+                            Format: {"type": "run_prompt", "prompt": "..."}
             expires_in_minutes: Minutes until this request expires (default 60).
 
         Returns JSON with the approval_id and status message.
@@ -95,67 +77,8 @@ def create_approval_tools(agent_id: str):
             except json.JSONDecodeError:
                 parsed_payload = {"raw": action_payload}
 
-        # ── Check auto-approval ──────────────────────────────────────────────
-        from app.models.agent import Agent
-
-        async with async_session_factory() as db:
-            agent = await db.get(Agent, agent_id)
-            auto_approve_setting = agent.auto_approve_below if agent else None
-
-        if _should_auto_approve(risk_level, auto_approve_setting):
-            # Auto-approve: create an already-approved record for audit trail
-            from app.models.approval_request import ApprovalRequest, ApprovalStatus
-
-            async with async_session_factory() as db:
-                req = ApprovalRequest(
-                    title=title,
-                    description=description,
-                    category=category,
-                    risk_level=risk_level,
-                    context={**context, "auto_approved": True},
-                    action_payload=parsed_payload,
-                    requester_agent_id=agent_id,
-                    status=ApprovalStatus.approved.value,
-                    reviewer_note=f"Auto-approved: risk_level '{risk_level}' within agent threshold '{auto_approve_setting}'",
-                    decided_at=datetime.now(timezone.utc),
-                )
-                db.add(req)
-                await db.commit()
-                await db.refresh(req)
-
-                # Execute deferred action immediately
-                if parsed_payload:
-                    from app.api.routes.approvals import _execute_approved_action
-                    await _execute_approved_action(req, db)
-
-                logger.info(
-                    f"Agent {agent_id} auto-approved request {req.id}: "
-                    f"{title!r} (risk={risk_level}, threshold={auto_approve_setting})"
-                )
-
-            try:
-                from app.api.websocket import ws_manager
-                await ws_manager.broadcast({
-                    "type": "approval_auto_approved",
-                    "approval_id": req.id,
-                    "title": title,
-                    "risk_level": risk_level,
-                    "agent_id": agent_id,
-                })
-            except Exception:
-                pass
-
-            return json.dumps({
-                "approval_id": req.id,
-                "status": "auto_approved",
-                "message": (
-                    f"Action auto-approved (risk '{risk_level}' is within your "
-                    f"auto-approval threshold '{auto_approve_setting}'). "
-                    f"Proceeding immediately. Audit record: {req.id}."
-                ),
-            })
-
-        # ── Normal flow: create pending approval ─────────────────────────────
+        # The agent's "auto_approve_below" is no longer used: the model states the risk itself,
+        # so it would be approving its own request.
         from app.models.approval_request import ApprovalRequest
 
         async with async_session_factory() as db:

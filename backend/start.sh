@@ -79,4 +79,5 @@ echo "════════════════════════�
 echo ""
 
 # ── Start the application ────────────────────────
-exec uvicorn app.main:app --host 0.0.0.0 --port 8000 "$@"
+# uvloop would bypass the private_local network guard, and Sutra would refuse to start.
+exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --loop asyncio "$@"

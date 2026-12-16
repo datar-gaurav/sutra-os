@@ -3,6 +3,7 @@
 import logging
 import re
 
+from app.core.redact import redact_text
 from app.middleware.correlation import get_request_id
 
 # Patterns that look like secrets — matched case-insensitively against log messages.
@@ -14,6 +15,7 @@ _SECRET_PATTERNS = [
 
 
 def _redact(message: str) -> str:
+    message = redact_text(message)
     for pattern in _SECRET_PATTERNS:
         message = pattern.sub(lambda m: m.group(1) + "***REDACTED***", message)
     return message
@@ -35,9 +37,12 @@ class SecretRedactionFilter(logging.Filter):
             record.msg = _redact(record.msg)
         if record.args:
             if isinstance(record.args, dict):
-                record.args = {k: _redact(str(v)) if isinstance(v, str) else v for k, v in record.args.items()}
+                record.args = {k: _redact(str(v)) if isinstance(v, (str, BaseException)) else v for k, v in record.args.items()}
             elif isinstance(record.args, tuple):
-                record.args = tuple(_redact(str(a)) if isinstance(a, str) else a for a in record.args)
+                record.args = tuple(
+                    _redact(str(a)) if isinstance(a, (str, BaseException)) else a for a in record.args)
+        if record.exc_info and not record.exc_text:
+            record.exc_text = _redact(logging.Formatter().formatException(record.exc_info))  # formatters reuse it
         return True
 
 

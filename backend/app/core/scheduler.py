@@ -1,23 +1,26 @@
 import asyncio
 from datetime import datetime
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 import httpx
 import pytz
 from sqlalchemy import select
-from app.core.execution_profile import agents_are_private, profile_scope
+from app.core.action_policy import enforced_scope
+from app.core.execution_profile import agents_are_private, is_local_url, is_private, profile_scope
 from app.core.priority import background_task
+from app.core.scheduled_jobs import Scheduler, needs_network, stays_local
 from app.db.session import async_session_factory
 from app.models.batch_job import BatchJob, BatchJobRun
 from app.models.workflow import Workflow
 from app.models.job import Job
 from app.models.trigger import AgentTrigger, TriggerType
 
-scheduler = AsyncIOScheduler()
+scheduler = Scheduler()
 
+@stays_local
 @background_task
-async def execute_workflow(workflow_id: str, initial_input: str = ""):
+async def execute_workflow(workflow_id: str, initial_input: str = "", resume: list[dict] | None = None):
+    """``resume``: go on from an approved gate; see app/core/workflow_engine.py."""
     print(f"Executing workflow {workflow_id}")
     async with async_session_factory() as db:
         workflow = await db.get(Workflow, workflow_id)
@@ -42,6 +45,7 @@ async def execute_workflow(workflow_id: str, initial_input: str = ""):
             workflow_id,
             initial_input=initial_input,
             progress_callback=_flush_progress,
+            resume=resume,
         )
     except Exception as e:
         result = {"status": "failed", "logs": [{"type": "error", "message": str(e)}], "results": {}, "final_output": ""}
@@ -73,6 +77,7 @@ async def sync_workflows():
             )
         print(f"Synced {len(workflows)} active workflows to scheduler.")
 
+@stays_local
 @background_task
 async def execute_job(job_id: str):
     """Execute a scheduled Job."""
@@ -105,11 +110,12 @@ async def execute_job(job_id: str):
                     )
                     final_message = summary_header + job.prompt_text + summary_footer
                     
-                    result = await orchestrator.route_message(
-                        agent_id=job.target_id,
-                        message=final_message,
-                        chat_history=[]
-                    )
+                    with enforced_scope(job.enforce_approvals):
+                        result = await orchestrator.route_message(
+                            agent_id=job.target_id,
+                            message=final_message,
+                            chat_history=[]
+                        )
                     output_text = result.get("output", "")
                     if result.get("error"):
                         job.last_run_status = "failed"
@@ -117,10 +123,14 @@ async def execute_job(job_id: str):
                         job.last_run_status = "success"
             elif job.execution_type == "workflow":
                 if job.target_id:
-                    await execute_workflow(job.target_id)
+                    with enforced_scope(job.enforce_approvals):
+                        await execute_workflow(job.target_id)
                     job.last_run_status = "success"
             elif job.execution_type == "n8n_workflow":
-                if job.n8n_webhook_url:
+                if job.n8n_webhook_url and is_private() and not is_local_url(job.n8n_webhook_url):
+                    job.last_run_status = "failed"
+                    output_text = "Not sent: private_local allows local URLs only."
+                elif job.n8n_webhook_url:
                     # trigger n8n webhook
                     async with httpx.AsyncClient() as client:
                         resp = await client.post(job.n8n_webhook_url, json={"job_id": job.id, "name": job.name})
@@ -177,6 +187,8 @@ async def _execute_docker_script(script_name: str) -> str:
 
     try:
         client = docker.from_env()
+        if is_private():
+            client.images.get("python:3.11-slim")  # fails if it's missing, where run() would download it
         # We mount the local scripts directory to /app in the container
         container = client.containers.run(
             image="python:3.11-slim",
@@ -196,6 +208,9 @@ async def _execute_docker_script(script_name: str) -> str:
 
 def _send_job_email(to_email: str, job_name: str, output: str):
     """Best-effort SMTP email dispatch. Reads config from environment variables."""
+    if is_private():
+        print(f"[Scheduler] Job '{job_name}': private_local, so no email")
+        return
     import os
     import smtplib
     import logging
@@ -253,6 +268,9 @@ def _send_job_email(to_email: str, job_name: str, output: str):
 
 async def _send_job_telegram(chat_id: str, job_name: str, output: str):
     """Dispatch Telegram message. Reads config from environment variables."""
+    if is_private():
+        print(f"[Scheduler] Job '{job_name}': private_local, so no Telegram message")
+        return
     import os
     import logging
     from app.integrations.telegram_bot import send_telegram_message
@@ -266,10 +284,6 @@ async def _send_job_telegram(chat_id: str, job_name: str, output: str):
         return
 
     try:
-        # Temporary debug logging to verify prompt respect
-        with open("/tmp/last_job_output.txt", "w") as f:
-            f.write(output)
-            
         message = f"✅ *Job Completed: {job_name}*\n\n{output}"
         # Truncate if too long (Telegram limit is 4096)
         if len(message) > 4000:
@@ -304,18 +318,22 @@ async def _execute_job_core(job_id: str) -> dict:
                     "ONLY PROVIDE THE SUMMARY REQUESTED ABOVE. SYSTEM PROMPT STRUCTURE RULES ARE SUSPENDED FOR THIS MESSAGE."
                 )
                 final_message = summary_header + job.prompt_text + summary_footer
-                result = await orchestrator.route_message(
-                    agent_id=job.target_id,
-                    message=final_message,
-                    chat_history=[]
-                )
+                with enforced_scope(job.enforce_approvals):
+                    result = await orchestrator.route_message(
+                        agent_id=job.target_id,
+                        message=final_message,
+                        chat_history=[]
+                    )
                 output_text = result.get("output", "")
                 if result.get("error"):
                     return {"status": "failed", "error": result.get("error"), "output": output_text}
         elif job.execution_type == "workflow":
             if job.target_id:
-                await execute_workflow(job.target_id)
+                with enforced_scope(job.enforce_approvals):
+                    await execute_workflow(job.target_id)
         elif job.execution_type == "n8n_workflow":
+            if job.n8n_webhook_url and is_private() and not is_local_url(job.n8n_webhook_url):
+                return {"status": "failed", "error": "Not sent: private_local allows local URLs only."}
             if job.n8n_webhook_url:
                 async with httpx.AsyncClient() as client:
                     resp = await client.post(job.n8n_webhook_url, json={"job_id": job.id, "name": job.name})
@@ -331,6 +349,7 @@ async def _execute_job_core(job_id: str) -> dict:
         return {"status": "failed", "error": str(e)}
 
 
+@stays_local
 @background_task
 async def execute_batch_job(batch_job_id: str):
     """Execute a BatchJob: run all member jobs in parallel or sequential mode."""
@@ -495,6 +514,7 @@ async def sync_jobs():
                 
         print(f"Synced {len(jobs)} active jobs to scheduler.")
 
+@stays_local
 @background_task
 async def execute_trigger(trigger_id: str):
     """Execute a scheduled trigger."""
@@ -504,6 +524,7 @@ async def execute_trigger(trigger_id: str):
 
 # ─── Job Discovery ────────────────────────────────────────────────────────────
 
+@needs_network("searches job boards")
 async def execute_job_search(config_id: str):
     """Run one job-discovery config end-to-end."""
     try:
@@ -555,6 +576,7 @@ async def sync_job_search_configs():
         print(f"[Scheduler] Synced {len(configs)} job-search configs.")
 
 
+@needs_network("downloads government data")
 async def run_h1b_quarterly_refresh():
     """Re-load USCIS Employer Data Hub CSVs for the canonical fiscal years."""
     try:
@@ -605,6 +627,7 @@ async def sync_triggers():
         print(f"Synced {len(triggers)} active schedule triggers.")
 
 
+@stays_local
 async def expire_pending_approvals():
     """Mark pending approval requests as expired if their expires_at has passed.
 
@@ -671,6 +694,8 @@ async def expire_pending_approvals():
 
 async def _send_expiry_warning(req, minutes_left: int):
     """Send a warning that an approval is about to expire."""
+    if is_private():
+        return
     import os
     try:
         telegram_chat_id = os.environ.get("TELEGRAM_DEFAULT_CHAT_ID", "").strip()
@@ -690,6 +715,8 @@ async def _send_expiry_warning(req, minutes_left: int):
 
 async def _send_expiry_notification(req):
     """Notify that an approval has expired."""
+    if is_private():
+        return
     import os
     try:
         telegram_chat_id = os.environ.get("TELEGRAM_DEFAULT_CHAT_ID", "").strip()
@@ -706,6 +733,7 @@ async def _send_expiry_notification(req):
         print(f"[Scheduler] Expiry notification failed: {e}")
 
 
+@stays_local
 @background_task
 async def run_scheduled_checkins():
     """Daily job: run check-ins for every agent that has at least one active goal."""
@@ -732,6 +760,7 @@ async def run_scheduled_checkins():
             print(f"[Scheduler] Check-in failed for agent {agent_id}: {e}")
 
 
+@stays_local
 @background_task
 async def run_memory_maintenance():
     """Daily job: update decay scores and consolidate old recall memories into archival."""
@@ -753,6 +782,7 @@ async def run_memory_maintenance():
         print(f"[Scheduler] Memory maintenance failed: {e}")
 
 
+@stays_local
 @background_task
 async def run_evolve_daily_analysis():
     """Scheduled job: run Evolve daily analysis."""
@@ -768,6 +798,7 @@ async def run_evolve_daily_analysis():
         print(f"[Scheduler] Evolve daily analysis failed: {e}")
 
 
+@needs_network("reads competitors' websites")
 async def run_evolve_competitor_monitor():
     """Scheduled job: run Evolve competitor monitor."""
     try:
@@ -778,6 +809,7 @@ async def run_evolve_competitor_monitor():
         print(f"[Scheduler] Evolve competitor monitor failed: {e}")
 
 
+@stays_local
 async def run_alert_evaluation():
     """Scheduled job: evaluate alert rules and fire/resolve alerts."""
     try:
@@ -788,6 +820,7 @@ async def run_alert_evaluation():
         print(f"[Scheduler] Alert evaluation failed: {e}")
 
 
+@needs_network("reads GitHub issues")
 async def run_fleet_triage():
     """Scheduled job: run one fleet triage pass.
 
@@ -805,6 +838,7 @@ async def run_fleet_triage():
         print(f"[Scheduler] Fleet triage failed: {e}")
 
 
+@needs_network("starts coding agents that use cloud models")
 async def run_fleet_watchdog():
     """Scheduled job: poke the host worker if anything looks stuck.
 
@@ -822,6 +856,7 @@ async def run_fleet_watchdog():
         print(f"[Scheduler] Fleet watchdog failed: {e}")
 
 
+@needs_network("clones repositories and opens pull requests")
 async def run_forge_queue():
     """Scheduled job: process the Forge request queue one request at a time.
 
@@ -924,6 +959,7 @@ async def run_forge_queue():
     print("[Scheduler] Forge queue runner completed.")
 
 
+@stays_local
 @background_task
 async def run_project_compaction():
     """Nightly job: compact all active project memories."""
@@ -941,6 +977,7 @@ async def run_project_compaction():
         print(f"[Scheduler] Project compaction failed: {e}")
 
 
+@needs_network("reads Reddit, YouTube, Hacker News and Google Trends")
 async def refresh_social_pulse():
     """Scheduled job: refresh Social Pulse trending data."""
     try:

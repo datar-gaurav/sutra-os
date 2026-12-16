@@ -4,10 +4,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.security import Caller, get_caller, require_session
 from app.core.system_settings import sys_settings
 from app.db.session import get_db
 
 router = APIRouter(prefix="/settings/system", tags=["settings"])
+
+
+# With these a program could let itself act without approval.
+_PROTECTED = {"tool_gate_mode", "read_only_tools", "execution_profile"}
 
 
 class SystemSettingsUpdate(BaseModel):
@@ -24,8 +29,11 @@ async def get_system_settings():
 async def update_system_settings(
     payload: SystemSettingsUpdate,
     db: AsyncSession = Depends(get_db),
+    caller: Caller = Depends(get_caller),
 ):
     """Update system setting overrides. Pass null to reset a key to its default."""
+    if caller.via != "session" and _PROTECTED & payload.updates.keys():
+        raise HTTPException(status_code=403, detail="Sign in to Sutra to change what needs approval; an API key can't.")
     try:
         new_values = await sys_settings.update(db, payload.updates)
     except ValueError as e:
@@ -34,7 +42,7 @@ async def update_system_settings(
 
 
 @router.delete("/reset")
-async def reset_all_settings(db: AsyncSession = Depends(get_db)):
+async def reset_all_settings(db: AsyncSession = Depends(get_db), _user=Depends(require_session)):
     """Reset all settings to their defaults (remove all overrides)."""
     from app.models.system_config import SystemConfig
     from sqlalchemy import select

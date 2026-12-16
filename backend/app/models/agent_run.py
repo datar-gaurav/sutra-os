@@ -21,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, TimestampMixin, generate_uuid
 
-# The other states are queued, running and paused.
+# The other states are queued, running, paused and waiting_approval.
 FINISHED = ("succeeded", "failed", "cancelled", "outcome_unknown")
 
 
@@ -62,6 +62,7 @@ class AgentRun(Base, TimestampMixin):
     # Permissions when the run was made; recovery applies the stricter of then and now.
     private: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     capabilities: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    enforced: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)  # actions need approval
 
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
     stop_requested: Mapped[str | None] = mapped_column(String(10), nullable=True)  # pause, cancel

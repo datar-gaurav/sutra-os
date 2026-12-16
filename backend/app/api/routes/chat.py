@@ -12,7 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import ChatRequest, ChatResponse
 from app.composed_agents.runner import run_once as composed_run_once
+from app.core import action_policy
 from app.core.execution_profile import agent_is_private, allowed_tool_ids, profile_scope, tool_limit, turn_allowlist
+from app.core.redact import redact, redact_text
 from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
 from app.core.thinking import VOICE, request_kind
 from app.core.agent_manager import agent_manager
@@ -33,7 +35,8 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 def _turn_options(payload: ChatRequest):
     """What the request asks of its turn: how it was entered and which tools it may call."""
     kind = request_kind(VOICE) if payload.input_mode == "voice" else nullcontext()
-    with kind, tool_limit(turn_allowlist(payload.input_mode, payload.tool_allowlist)):
+    origin = action_policy.SPOKEN if payload.input_mode == "voice" else action_policy.TYPED
+    with kind, action_policy.origin_scope(origin), tool_limit(turn_allowlist(payload.input_mode, payload.tool_allowlist)):
         yield
 
 
@@ -200,7 +203,7 @@ async def _chat_with_composed_agent(
     assistant_msg = Message(
         conversation_id=conversation.id,
         role="assistant",
-        content=output,
+        content=redact_text(output),
     )
     db.add(assistant_msg)
     await db.flush()
@@ -303,8 +306,8 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     assistant_msg = Message(
         conversation_id=conversation.id,
         role="assistant",
-        content=result["output"],
-        tool_calls={"steps": result.get("intermediate_steps", [])} if result.get("intermediate_steps") else None,
+        content=redact_text(result["output"]),
+        tool_calls={"steps": redact(result["intermediate_steps"])} if result.get("intermediate_steps") else None,
     )
     db.add(assistant_msg)
     await db.flush()
@@ -439,8 +442,8 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
                 assistant_msg = Message(
                     conversation_id=conversation_id,
                     role="assistant",
-                    content=full_response,
-                    tool_calls={"steps": intermediate_steps} if intermediate_steps else None,
+                    content=redact_text(full_response),
+                    tool_calls={"steps": redact(intermediate_steps)} if intermediate_steps else None,
                 )
                 save_db.add(assistant_msg)
                 extract_immediately = await after_turn(

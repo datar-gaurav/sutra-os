@@ -14,6 +14,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
+from app.core import action_policy
 from app.core.chat_models import EmptyCompletionError
 from app.core.execution_profile import outside_limit
 from app.core.read_only_tools import is_read_only
@@ -21,6 +22,14 @@ from app.core.read_only_tools import is_read_only
 
 class UnsafeToRetry(RuntimeError):
     """Retrying could run a tool a second time."""
+
+
+class NeedsApproval(UnsafeToRetry):
+    """The run stops until a person has answered these questions."""
+
+    def __init__(self, ids: set[str]):
+        super().__init__("waiting for approval")
+        self.ids = ids
 
 
 def mark_tool_error(error: BaseException, tool: str) -> None:
@@ -36,6 +45,16 @@ def refusal(call: dict) -> ToolMessage:
                        tool_call_id=call["id"], status="error")
 
 
+def not_run(call: dict, reason: str) -> ToolMessage:
+    return ToolMessage(content=f"'{call['name']}' was NOT run: {reason}. Don't claim that it was done.",
+                       name=call["name"], tool_call_id=call["id"], status="error")
+
+
+def inside_tool():
+    """What a tool sets off (another agent, a workflow) wasn't typed by a person."""
+    return action_policy.origin_scope(action_policy.AUTONOMOUS)
+
+
 class TurnRun:
     acted = False  # a tool that may have effects was started
 
@@ -49,9 +68,16 @@ class TurnRun:
         name = request.tool_call["name"]
         if outside_limit(name):
             return refusal(request.tool_call)
+        action = action_policy.describe(name, request.tool_call["args"])
+        if request.tool is not None and action_policy.needs_approval(action):
+            if action_policy.enforced():
+                # Only a durable run can stop and wait for a person.
+                return not_run(request.tool_call, "it needs the user's approval, which only a durable task can ask for")
+            action_policy.note_audit(action)
         self.acted = self.acted or request.tool is not None and not is_read_only(name)
         try:
-            return await execute(request)
+            with inside_tool():
+                return await execute(request)
         except Exception as e:
             mark_tool_error(e, name)
             raise
@@ -76,6 +102,8 @@ class TurnRun:
 
     async def next_input(self, executor: Any, messages: list[BaseMessage]) -> dict | None:
         """What to invoke ``executor`` with: the messages, or None to continue."""
+        if getattr(executor, "acts_outside_graph", False) and action_policy.enforced():
+            raise UnsafeToRetry("this agent's model runs as a command-line agent, whose actions can't be approved one by one")
         if not self._started:
             self._started = True
             return {"messages": messages}
@@ -138,4 +166,4 @@ def failure_text(error: BaseException, tools: list[str]) -> str:
     return f"{text} (already done in this turn: {', '.join(tools)})" if tools else text
 
 
-__all__ = ["EmptyCompletionError", "TurnRun", "UnsafeToRetry", "failure_text", "mark_tool_error", "message_text", "no_reply", "reply_text", "tool_names"]
+__all__ = ["EmptyCompletionError", "NeedsApproval", "TurnRun", "UnsafeToRetry", "failure_text", "mark_tool_error", "message_text", "no_reply", "reply_text", "tool_names"]

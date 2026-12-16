@@ -410,6 +410,10 @@ async def trigger_refresh(
     region: str = Query("US"),
 ):
     """Manually trigger a Social Pulse data refresh (runs in background)."""
+    from app.core.execution_profile import is_private
+
+    if is_private():
+        raise HTTPException(403, "Social Pulse reads outside services, which private_local doesn't allow.")
     from app.core.social_pulse_service import refresh_all_platforms
 
     async def _run():

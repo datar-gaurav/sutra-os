@@ -17,7 +17,7 @@ from app.core.code_executor import (
     cancel_everywhere,
     get_executor,
 )
-from app.core.security import get_current_user
+from app.core.security import Caller, get_caller, get_current_user
 from app.db.session import get_db
 from app.models.forge import ForgeRequest, ForgeStatus
 from app.models.user import User
@@ -211,9 +211,11 @@ async def stream_forge_log(
 async def approve_plan(
     forge_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    caller: Caller = Depends(get_caller),
 ):
     """Approve the implementation plan and trigger coding execution."""
+    if caller.via == "api_key":
+        raise HTTPException(status_code=403, detail="Only a signed-in person or a screen you allowed can approve this.")
     req = await db.get(ForgeRequest, forge_id)
     if not req:
         raise HTTPException(status_code=404, detail="ForgeRequest not found")

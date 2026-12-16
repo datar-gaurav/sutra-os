@@ -175,12 +175,14 @@ async def run_checkin(agent_id: str) -> AgentCheckIn:
                 }
                 await agent_manager.start_agent(config)
 
+            from app.core.action_policy import enforced_scope
             from app.core.orchestrator import orchestrator
-            result = await orchestrator.route_message(
-                agent_id=agent_id,
-                message=prompt,
-                chat_history=[],
-            )
+            with enforced_scope(any(g.enforce_approvals for g in goals)):
+                result = await orchestrator.route_message(
+                    agent_id=agent_id,
+                    message=prompt,
+                    chat_history=[],
+                )
             raw_response = result.get("output", "")
             if result.get("error"):
                 had_error = True
@@ -330,6 +332,7 @@ async def fire_trigger(trigger_id: str, payload: dict | None = None) -> dict:
 
         agent_id = trigger.agent_id
         prompt_template = trigger.prompt_template
+        enforce = trigger.enforce_approvals
         agent_config = {
             "id": agent.id,
             "name": agent.name,
@@ -383,11 +386,13 @@ async def fire_trigger(trigger_id: str, payload: dict | None = None) -> dict:
         # Session closed — transaction committed, no open transaction carried forward
 
         # Phase 2b: Run LLM (may take seconds/minutes) — no DB session held open
-        result = await orchestrator.route_message(
-            agent_id=agent_id,
-            message=prompt,
-            chat_history=[],
-        )
+        from app.core.action_policy import enforced_scope
+        with enforced_scope(enforce):
+            result = await orchestrator.route_message(
+                agent_id=agent_id,
+                message=prompt,
+                chat_history=[],
+            )
         output = result.get("output", "")
 
         # Phase 2c: Persist assistant reply in a fresh session

@@ -24,8 +24,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
+from app.core import action_policy
 from app.core.turn_run import UnsafeToRetry
 from app.db.session import async_session_factory
+from app.models.action_approval import ActionApproval
 from app.models.agent_run import (
     FINISHED,
     AgentRun,
@@ -229,7 +231,7 @@ async def find(user_id: str, key: str, request: dict) -> AgentRun | None:
 
 
 async def create(
-    user_id: str, key: str, request: dict, *, private: bool, capabilities: list[str]
+    user_id: str, key: str, request: dict, *, private: bool, capabilities: list[str], enforced: bool = False
 ) -> tuple[AgentRun, bool]:
     """Create a run, or return the one this user already made with the key: (run, created)."""
     seconds = request.get("deadline_seconds") or int(setting("runs_deadline_seconds"))
@@ -240,6 +242,7 @@ async def create(
                 agent_id=request["agent_id"], request=request, background=bool(request.get("background")),
                 tentative=bool(request.get("tentative")),
                 private=private, capabilities=capabilities,
+                enforced=enforced or bool(request.get("background")) or action_policy.enforced(),
                 deadline_at=func.now() + timedelta(seconds=seconds),
             ).on_conflict_do_nothing(constraint="uq_agent_runs_user_key").returning(AgentRun.id)
         )).scalar_one_or_none()
@@ -338,6 +341,12 @@ def _requeue(db, run: AgentRun) -> None:
     add_event(db, run, "queued", {"again": True})
 
 
+def continue_waiting(db, run: AgentRun) -> None:
+    """A question was answered, or nobody did in time."""
+    if run.status == "waiting_approval":
+        _requeue(db, run)
+
+
 async def resolve_effect(
     run_id: str, effect_id: str, user_id: str, outcome: str, note: str | None, resume_run: bool
 ) -> AgentRun:
@@ -385,7 +394,7 @@ async def end(db, run: AgentRun, status: str, *, error: str | None = None, code:
     for effect in (await db.execute(
         select(RunEffect).where(RunEffect.run_id == run.id, RunEffect.status == "intended")
     )).scalars():
-        if status in ("queued", "paused"):
+        if status in ("queued", "paused", "waiting_approval"):
             continue  # decided when the run continues
         effect.status = "failed" if effect.read_only else "unknown"
         if not effect.read_only:
@@ -395,9 +404,12 @@ async def end(db, run: AgentRun, status: str, *, error: str | None = None, code:
         status = "outcome_unknown"
     run.status, run.lease_owner, run.lease_expires_at, run.stop_requested = status, None, None, None
     run.result, run.error, run.error_code = text_, error, code
-    if status == "paused":
+    if status in ("paused", "waiting_approval"):
         run.paused_at = func.now()
     elif status in FINISHED:
+        from app.core.action_approvals import withdraw
+
+        await withdraw(db, run.id)
         run.finished_at = func.now()
         if status != "outcome_unknown":  # those can continue once a person has answered
             await drop_steps(db, run.id)
@@ -436,6 +448,8 @@ async def purge() -> dict[str, int]:
             await db.execute(update(RunEffect).where(
                 RunEffect.run_id.in_(ids), RunEffect.status.not_in(UNRESOLVED)
             ).values(arguments=None, result=None, note=None))
+            await db.execute(update(ActionApproval).where(ActionApproval.run_id.in_(ids)).values(
+                arguments=None, target=None))
             for table in (RunCheckpointWrite, RunCheckpoint):
                 await db.execute(delete(table).where(table.run_id.in_(ids)))
             await db.execute(update(AgentRun).where(AgentRun.id.in_(ids)).values(

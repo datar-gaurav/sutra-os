@@ -11,6 +11,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.redact import redact_text
 from app.core.execution_profile import (
     agent_is_private,
     capability_granted,
@@ -29,6 +30,7 @@ from app.core.retry import RetryConfig, retry_with_backoff
 from app.core.turn_run import (
     EmptyCompletionError,
     TurnRun,
+    NeedsApproval,
     UnsafeToRetry,
     failure_text,
     no_reply,
@@ -541,7 +543,7 @@ class Orchestrator:
                     )
 
                 # Cache the response (if appropriate)
-                if cacheable and not no_text:
+                if cacheable and not no_text and redact_text(ai_content) == ai_content:
                     await prompt_cache.set(model_name, msg_dicts, ai_content)
 
                 # Record heartbeat for watchdog
@@ -650,12 +652,13 @@ class Orchestrator:
                         return {"output": f"Error: message too large for model context window", "error": True}
 
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
-                logger.error(f"Error routing message to agent {agent_id}: {e}")
-                if db:
-                    await self._save_trace(
-                        db, agent_id=agent_id, input_message=message,
-                        latency_ms=latency_ms, had_error=True, error_message=str(e),
-                    )
+                if not isinstance(e, NeedsApproval):  # that isn't a failure
+                    logger.error(f"Error routing message to agent {agent_id}: {e}")
+                    if db:
+                        await self._save_trace(
+                            db, agent_id=agent_id, input_message=message,
+                            latency_ms=latency_ms, had_error=True, error_message=str(e),
+                        )
                 return {"output": f"Error: {failure_text(e, tools_done)}", "error": True}
 
         # Exhausted all fallback attempts
@@ -1010,12 +1013,13 @@ class Orchestrator:
                         return
 
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
-                logger.error(f"Error streaming from agent {agent_id}: {e}")
-                if db:
-                    await self._save_trace(
-                        db, agent_id=agent_id, input_message=message,
-                        latency_ms=latency_ms, had_error=True, error_message=str(e),
-                    )
+                if not isinstance(e, NeedsApproval):  # that isn't a failure
+                    logger.error(f"Error streaming from agent {agent_id}: {e}")
+                    if db:
+                        await self._save_trace(
+                            db, agent_id=agent_id, input_message=message,
+                            latency_ms=latency_ms, had_error=True, error_message=str(e),
+                        )
                 yield {"type": "error", "content": failure_text(e, tools_done)}
                 return
 
@@ -1175,8 +1179,12 @@ class Orchestrator:
     ) -> None:
         """Persist an ExecutionTrace record. Silently swallows errors."""
         try:
+            from app.core.redact import redact, redact_text
             from app.models.trace import ExecutionTrace
 
+            input_message, output_message, error_message = (
+                redact_text(str(t)) if t else t for t in (input_message, output_message, error_message))
+            tool_calls = redact(tool_calls) if tool_calls else tool_calls
             trace = ExecutionTrace(
                 agent_id=agent_id,
                 request_id=get_request_id() or None,

@@ -197,3 +197,33 @@ async def test_a_spoken_list_tightened_while_paused(env):  # noqa: F811
     await store.resume(run.id, run.user_id)
     await until(run, *FINISHED)
     assert done(env) == []
+
+
+async def test_stopping_at_the_moment_something_happens(env):  # noqa: F811
+    """A cancel and a wake-up that arrive together: the loop once went on for ever."""
+    for _ in range(20):
+        executor = await env.executor()
+        await asyncio.sleep(0.02)
+        executor.wake()
+        await asyncio.sleep(0)
+        await asyncio.wait_for(executor.stop(), 10)
+
+
+async def test_a_lease_keeper_ends_when_its_run_changes_at_that_moment(env):  # noqa: F811
+    from app.core.runs.executor import RunExecutor
+    from app.core.runs.turn import DurableTurn
+
+    run = await new()
+    claimed = await store.claim("x")
+    assert claimed.id == run.id
+    turn = DurableTurn(store.Lease(run.id, claimed.lease_token))
+    for _ in range(20):
+        drive = asyncio.create_task(asyncio.sleep(60))
+        watch = asyncio.create_task(RunExecutor()._watch(turn, drive))
+        await asyncio.sleep(0.05)
+        store.notify(store.control(run.id))
+        await asyncio.sleep(0)
+        watch.cancel()
+        done, _ = await asyncio.wait([watch], timeout=5)
+        drive.cancel()
+        assert done

@@ -4,7 +4,9 @@ import asyncio
 import hashlib
 import hmac
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import bcrypt
 import jwt
@@ -94,7 +96,7 @@ async def _key_matches(token: str, key_hash: str) -> bool:
 
 
 async def _authenticate_api_key(token: str, db: AsyncSession):
-    """Authenticate a request using an sk-sutra_ API key."""
+    """Authenticate a request using an sk-sutra_ API key: (user, whether a person decides on its screen)."""
     from datetime import datetime, timezone
     from app.models.api_key import ApiKey
     from app.models.user import User
@@ -115,6 +117,7 @@ async def _authenticate_api_key(token: str, db: AsyncSession):
         raise HTTPException(status_code=401, detail="Invalid API key")
 
     # Update last_used_at (best-effort, non-blocking)
+    can_approve = api_key.can_approve
     api_key.last_used_at = datetime.now(timezone.utc)
     try:
         await db.commit()
@@ -125,20 +128,27 @@ async def _authenticate_api_key(token: str, db: AsyncSession):
     user = result2.scalar_one_or_none()
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
-    return user
+    return user, can_approve
 
 
-async def get_current_user(
+@dataclass(frozen=True)
+class Caller:
+    user: Any
+    via: str  # SESSION, SCREEN or API_KEY of app/core/action_approvals.py
+
+
+async def get_caller(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
     db: AsyncSession = Depends(get_db),
-):
+) -> Caller:
     from app.models.user import User
 
     token = credentials.credentials
 
     # API key authentication
     if token.startswith("sk-sutra_"):
-        return await _authenticate_api_key(token, db)
+        user, can_approve = await _authenticate_api_key(token, db)
+        return Caller(user, "screen" if can_approve else "api_key")
 
     payload = decode_token(token)
     if payload.get("type") != "access":
@@ -150,4 +160,15 @@ async def get_current_user(
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
 
-    return user
+    return Caller(user, "session")
+
+
+async def get_current_user(caller: Caller = Depends(get_caller)):
+    return caller.user
+
+
+async def require_session(caller: Caller = Depends(get_caller)):
+    """A person signed in to Sutra, not a program with an API key."""
+    if caller.via != "session":
+        raise HTTPException(status_code=403, detail="Sign in to Sutra to do this; an API key can't.")
+    return caller.user

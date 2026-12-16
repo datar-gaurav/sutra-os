@@ -17,6 +17,7 @@ from sqlalchemy import func, select, text, update
 
 import app.core.usage_tracker  # noqa: F401
 from app import models  # noqa: F401
+from app.config import settings
 from app.core.agent_manager import agent_manager
 from app.core.llm_registry import llm_registry
 from app.core.runs import store
@@ -69,7 +70,8 @@ async def env(monkeypatch, tmp_path):
     def child(mode):
         p = subprocess.Popen([sys.executable, "-m", "tests.runs_support", mode, server.url, str(log)],
                              stdout=subprocess.PIPE, text=True,
-                             env={**os.environ, "RUN_SETTINGS": json.dumps(sys_settings._overrides)})
+                             env={**os.environ, "RUN_SETTINGS": json.dumps(sys_settings._overrides),
+                                  "ENCRYPTION_KEY": settings.encryption_key})
         children.append(p)
         return p
 

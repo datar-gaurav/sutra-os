@@ -1304,6 +1304,11 @@ class TaskDecomposeRequest(BaseModel):
 class ApiKeyCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     expires_in_days: int | None = Field(None, ge=1, le=365)
+    can_approve: bool = False  # for a screen on which a person decides, such as Powerdial
+
+
+class ApiKeyUpdate(BaseModel):
+    can_approve: bool
 
 
 class ApiKeyResponse(BaseModel):
@@ -1311,6 +1316,7 @@ class ApiKeyResponse(BaseModel):
     name: str
     key_prefix: str
     is_active: bool
+    can_approve: bool = False
     last_used_at: datetime | None
     expires_at: datetime | None
     created_at: datetime
