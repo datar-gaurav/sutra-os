@@ -1,4 +1,4 @@
-"""S3.1: every place that can act is listed in docs/execution-paths.md, with what controls it.
+"""S3.1: every place that can act is listed in EXECUTION_PATHS.md, with what controls it.
 
 A new one fails here until somebody has decided about it.
 """
@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 APP = Path(__file__).parents[1] / "app"
-DOC = Path(__file__).parents[2] / "docs" / "execution-paths.md"
+DOC = Path(__file__).parents[1] / "EXECUTION_PATHS.md"
 
 # Calls that reach another service, start a program or run an agent.
 ACTS = re.compile(r"""
