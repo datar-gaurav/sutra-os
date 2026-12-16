@@ -27,13 +27,14 @@ from app.models.memory import Memory
 from app.models.memory_embedding import MemoryEmbedding
 
 URL = os.environ.get("SUTRA_TEST_DATABASE_URL")
+NAME = f"jobs-{os.getpid()}"  # the app's own pool may use the same database
 pytestmark = pytest.mark.skipif(not URL, reason="SUTRA_TEST_DATABASE_URL not set")
 
 
 @pytest.fixture
 async def env(monkeypatch):
     assert "test" in URL.rsplit("/", 1)[1], "refusing to empty a database not named as a test one"
-    engine = create_async_engine(URL, poolclass=NullPool)
+    engine = create_async_engine(URL, poolclass=NullPool, connect_args={"server_settings": {"application_name": NAME}})
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.execute(text("TRUNCATE background_jobs, memory_embeddings, memories, agents CASCADE"))
@@ -164,7 +165,8 @@ async def test_no_connection_held_while_the_model_works(env):
             async with env.db() as db:
                 held = await db.execute(text(
                     "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
-                    "AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'"))
+                    "AND pid <> pg_backend_pid() AND application_name = :name AND state LIKE 'idle in transaction%'"),
+                    {"name": NAME})
                 self.held = held.scalar()
             return SimpleNamespace(content="[]")
 

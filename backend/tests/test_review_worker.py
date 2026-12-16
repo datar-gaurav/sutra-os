@@ -428,7 +428,7 @@ def test_limits(repo, limits, code, word):
 def test_a_bomb_of_processes_ends(repo):
     repo.limits = w.Limits(processes=60, seconds=8)
     seen = w.review(repo, commit(repo, "import os\nwhile True:\n  try: os.fork()\n  except OSError: pass"))
-    assert seen["result"] == "could_not_run"
+    assert seen["result"] == "inconclusive"
 
 
 def test_files_that_resist_removal_are_removed(repo):
