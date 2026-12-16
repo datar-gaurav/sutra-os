@@ -5,9 +5,9 @@ import sys
 from types import SimpleNamespace
 
 import pytest
-from mcp import McpError
 
 from app.core import mcp_manager as mm
+from app.core.mcp_manager import McpError
 from app.core.turn_run import NotStarted, TurnRun
 
 ID = "s-1"
@@ -15,9 +15,14 @@ ID = "s-1"
 
 PROGRAM = """
 import asyncio, os, sys
-from mcp.server.fastmcp import FastMCP
 port, log, description = sys.argv[1:]
-app = FastMCP("notes", host="127.0.0.1", port=int(port), log_level="ERROR")
+where = {"host": "127.0.0.1", "port": int(port)}
+try:
+    from mcp.server.mcpserver import MCPServer  # mcp 2.x
+    app, how = MCPServer("notes", log_level="ERROR"), where
+except ImportError:
+    from mcp.server.fastmcp import FastMCP
+    app, how = FastMCP("notes", log_level="ERROR", **where), {}
 
 @app.tool(description=description)
 async def send(text: str) -> str:
@@ -27,7 +32,7 @@ async def send(text: str) -> str:
     if text == "die": os._exit(1)
     return f"sent {text}"
 
-app.run(transport="streamable-http" if int(port) else "stdio")
+app.run("streamable-http", **how) if int(port) else app.run("stdio")
 """
 
 

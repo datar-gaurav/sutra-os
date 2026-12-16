@@ -1,17 +1,18 @@
 import asyncio
 import logging
+import re
 from typing import Any, Dict, List, Optional, Type, Union
 from functools import partial
 from types import SimpleNamespace
 
-from mcp import ClientSession, McpError, StdioServerParameters
+import mcp
+from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from langchain_core.tools import tool, BaseTool, StructuredTool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-import httpx
 from pydantic import create_model, Field
 
 from app.core.turn_run import NotStarted
@@ -19,6 +20,16 @@ from app.models.mcp_server import MCPServer
 from app.api.schemas import ToolInfo
 
 logger = logging.getLogger(__name__)
+
+# mcp 2.x renamed its error and brings its own httpx, whose client and timeout it insists on.
+if hasattr(mcp, "MCPError"):
+    import httpx2 as mcp_httpx
+
+    McpError = mcp.MCPError
+else:
+    import httpx as mcp_httpx
+
+    McpError = mcp.McpError
 
 
 def _input_schema(tool: Any) -> Dict[str, Any]:
@@ -28,6 +39,8 @@ def _input_schema(tool: Any) -> Dict[str, Any]:
         schema = getattr(tool, "inputSchema", None)
     return schema or {}
 
+_CONNECTION_CLOSED = -32000
+_NO_SESSION = re.compile("session (terminated|not found)|connection closed", re.I)  # 1.x and 2.x word it differently
 _TOOL_TIMEOUT_SECONDS = 300
 _HOLD_SECONDS = 1.0
 ALIVE, GONE, SILENT = "alive", "gone", "silent"
@@ -100,8 +113,8 @@ class MCPManager:
         if server.transport_type in ["streamable_http", "streamable-http"]:
             # httpx's own limit is 5 s between bytes. A tool that took longer lost its
             # answer, and the library then waited for it forever.
-            timeout = httpx.Timeout(30, read=_TOOL_TIMEOUT_SECONDS + 30)
-            async with httpx.AsyncClient(headers=server.headers, timeout=timeout) as http_client:
+            timeout = mcp_httpx.Timeout(30, read=_TOOL_TIMEOUT_SECONDS + 30)
+            async with mcp_httpx.AsyncClient(headers=server.headers, timeout=timeout) as http_client:
                 # mcp 1.x yields (read, write, get_session_id); 2.x yields (read, write)
                 async with streamable_http_client(url=server.url, http_client=http_client) as streams:
                     await self._hold_session(server, streams[0], streams[1])
@@ -144,6 +157,8 @@ class MCPManager:
                 logger.error("MCP session of %s ended: %s", server.name, _reason(e))
             finally:
                 connected = self._sessions.pop(server.id, None) is not None
+            if asyncio.current_task().cancelling():
+                return  # replaced or disconnected. mcp 2.x can turn the cancellation into an error of its own.
             if connected:
                 keep_trying, delay = True, 1.0
             if not keep_trying:
@@ -165,8 +180,7 @@ class MCPManager:
             async with asyncio.timeout(_PING_SECONDS):
                 await session.send_ping()
         except McpError as e:  # any other error is an answer too
-            text = str(e).lower()
-            return GONE if "session terminated" in text or "connection closed" in text else ALIVE
+            return GONE if e.error.code == _CONNECTION_CLOSED or _NO_SESSION.search(str(e)) else ALIVE
         except TimeoutError:
             return SILENT  # busy, or not there
         except Exception:
