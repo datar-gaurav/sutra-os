@@ -414,6 +414,9 @@ class RunExecutor:
         async with store.fenced(turn.lease) as (db, locked):
             if status == "waiting_approval" and not await action_approvals.still_pending(db, problem.ids):
                 status = "queued"  # answered before the run had stopped
+            if status in ("paused", "queued", "waiting_approval") and locked.stop_requested:
+                # Asked for since this executor last looked. Without this a cancelled run could go on.
+                status, error = ("cancelled", "Cancelled.") if locked.stop_requested == "cancel" else ("paused", None)
             ended = status not in ("paused", "queued", "waiting_approval")
             if ended and locked.conversation_id and not locked.tentative:
                 await conversation.save_request(db, locked)  # a tentative run that was confirmed meanwhile

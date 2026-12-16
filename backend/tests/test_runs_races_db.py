@@ -11,7 +11,9 @@ from collections import Counter
 import pytest
 from sqlalchemy import func, update
 
+from app.core import action_policy as policy
 from app.core.runs import store
+from app.core.runs.executor import RunExecutor
 from app.core.system_settings import sys_settings
 from app.models.agent_run import FINISHED, AgentRun
 from app.models.user import User
@@ -87,6 +89,38 @@ async def test_cancel_against_claim_pause_resume_and_end(env):  # noqa: F811
     assert len(done(env)) == total  # nothing acts after the end
     acted = [e for run in runs for e in await effects(env, run) if e.status in ("returned", "unknown")]
     assert len(done(env)) <= len(acted)  # every action is on record, and none was done twice
+
+
+@pytest.mark.parametrize("asked, wanted", [("cancel", "cancelled"), ("pause", "paused")])
+@pytest.mark.parametrize("first", ["pause", "shutdown", "approval"])
+async def test_a_stop_that_comes_while_the_run_is_stopping(env, first, asked, wanted):  # noqa: F811
+    """The executor already decided how the run stops. A cancel it hasn't seen yet still counts."""
+    settle = RunExecutor._settle
+
+    async def slow(self, run, *rest):
+        await store.request_stop(run.id, run.user_id, asked)
+        await settle(self, run, *rest)
+
+    env.mp.setattr(RunExecutor, "_settle", slow)
+    if first == "approval":
+        env.mp.setitem(sys_settings._overrides, "tool_gate_mode", "enforce")
+        env.mp.setattr(policy, "classify", lambda *_: policy.LOCAL)
+        env.server.script = [NOTE, NOTE, [say("ok")]]
+    else:
+        env.server.script = [[say("half"), "hang"], [say("ok")]]
+    run = await new()
+    executor = await env.executor()
+    if first != "approval":
+        await wait_for(lambda: not env.server.requests)
+        if first == "pause":
+            await store.request_stop(run.id, run.user_id, "pause")
+        else:
+            await executor.stop()
+    await until(run, wanted)
+    await env.executor()
+    await asyncio.sleep(0.4)
+    assert (await store.get(run.id, run.user_id)).status == wanted, "and it stays so"
+    assert not done(env)
 
 
 async def test_a_cancel_holds_when_its_executor_dies(env):  # noqa: F811
