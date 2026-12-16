@@ -95,7 +95,6 @@ async def _key_matches(token: str, key_hash: str) -> bool:
 
 async def _authenticate_api_key(token: str, db: AsyncSession):
     """Authenticate a request using an sk-sutra_ API key."""
-    import bcrypt
     from datetime import datetime, timezone
     from app.models.api_key import ApiKey
     from app.models.user import User
