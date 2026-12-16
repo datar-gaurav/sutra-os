@@ -64,8 +64,8 @@ async def rows(db) -> None:
     await db.flush()
     told = {"notify_email": "a@example.com", "notify_telegram_chat_id": "1"}
     daily = "0 5 * * *"
-    prompt = Job(name="prompt", execution_type="prompt", target_id=agent.id, prompt_text="hi", cron_expression=daily, **told)
-    n8n = Job(name="n8n", execution_type="n8n_workflow", n8n_webhook_url=REMOTE, cron_expression=daily, **told)
+    prompt = Job(name="prompt", execution_type="prompt", target_id=agent.id, prompt_text="hi", cron_expression=daily, enforce_approvals=False, **told)
+    n8n = Job(name="n8n", execution_type="n8n_workflow", n8n_webhook_url=REMOTE, cron_expression=daily, enforce_approvals=False, **told)
     db.add_all([prompt, n8n])
     await db.flush()
     soon = datetime.now(timezone.utc)

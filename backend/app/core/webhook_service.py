@@ -91,6 +91,14 @@ def _matches(sub: WebhookSubscription, event_type: str, agent_id: str | None) ->
 
 async def _deliver(sub: WebhookSubscription, event_type: str, envelope: dict) -> None:
     """POST the envelope to a single subscription URL and record the delivery."""
+    from app.core import action_policy, service_permissions
+
+    try:
+        state = await service_permissions.require(
+            f"webhook:{sub.id}", service_permissions.webhook_definition(sub), name="webhook", kind=action_policy.EXTERNAL)
+    except service_permissions.NotPermitted as e:
+        logger.warning("Webhook %s not sent: %s", sub.id, e)
+        return
     body = json.dumps(envelope, default=str)
     headers = {"Content-Type": "application/json", "X-Sutra-Event": event_type}
 
@@ -114,7 +122,8 @@ async def _deliver(sub: WebhookSubscription, event_type: str, envelope: dict) ->
     error: str | None = None
 
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=True) as client:
+        # A redirect leads to an address that nobody permitted.
+        async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=state == service_permissions.AUDITED) as client:
             resp = await client.post(sub.url, content=body, headers=headers)
             response_status = resp.status_code
             response_body = resp.text[:2000]

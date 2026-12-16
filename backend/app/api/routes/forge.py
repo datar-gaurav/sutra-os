@@ -104,6 +104,7 @@ async def create_forge_request(
     payload: ForgeCreateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    caller: Caller = Depends(get_caller),
 ):
     """Create a new forge request and add it to the queue.
 
@@ -113,6 +114,8 @@ async def create_forge_request(
     """
     from app.core.forge_engine import make_branch_name, workspace_for
 
+    if payload.auto_approve_plan and caller.via == "api_key":
+        raise HTTPException(403, "A person has to approve the plan, so an API key can't skip that.")
     req = ForgeRequest(
         title=payload.description[:80],
         description=payload.description,

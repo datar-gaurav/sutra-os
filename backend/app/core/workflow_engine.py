@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
@@ -234,7 +234,23 @@ async def execute_workflow_enhanced(
     return result
 
 
+async def _permissions(db: Any, definition: dict) -> str:
+    """What the workflow's agents may do, as a fingerprint. An approval doesn't cover rights given later."""
+    from sqlalchemy import select
+
+    from app.models.agent import Agent
+
+    agents = (await db.execute(select(Agent).where(
+        Agent.id.in_(_agent_ids_in(definition))).order_by(Agent.id))).scalars()
+    return _fingerprint({a.id: [a.execution_profile, a.capabilities, sorted(a.enabled_tools or []), a.is_archived]
+                         for a in agents})
+
+
 async def _ask_at_gate(workflow_id: str, gate: dict) -> None:
+    from sqlalchemy import func
+
+    from app.core import gate_stats
+    from app.core.system_settings import sys_settings
     from app.db.session import async_session_factory
     from app.models.approval_request import ApprovalRequest, ApprovalStatus
 
@@ -244,8 +260,10 @@ async def _ask_at_gate(workflow_id: str, gate: dict) -> None:
             workflow_id=workflow_id, node_id=inner["node_id"], title=gate["title"], description=gate["description"],
             context={"input": gate["input"], "results_so_far": inner["results"], "execution": gate["frames"]},
             status=ApprovalStatus.pending.value,
+            expires_at=func.clock_timestamp() + timedelta(hours=float(sys_settings.get("workflow_approval_hours"))),
         ))
         await db.commit()
+    gate_stats.count("workflow gate", "request", "asked")
 
 
 def _fingerprint(definition: dict) -> str:
@@ -307,6 +325,7 @@ async def _execute_workflow(
         definition = workflow.definition or {}
         nodes = definition.get("nodes", [])
         edges = definition.get("edges", [])
+        permissions = await _permissions(db, definition)
 
     if not nodes:
         return {"status": "failed", "logs": [{"type": "error", "message": "Empty workflow"}], "results": {}, "final_output": ""}
@@ -330,11 +349,14 @@ async def _execute_workflow(
         if here["workflow_id"] != workflow_id or here["definition"] != _fingerprint(definition):
             log(None, "error", "The workflow was changed after the approval was asked for. Start it again.")
             return {"status": "failed", "logs": logs, "results": {}, "final_output": ""}
+        if here.get("permissions", permissions) != permissions:
+            log(None, "error", "What its agents may do was changed after the approval was asked for. Start it again.")
+            return {"status": "failed", "logs": logs, "results": {}, "final_output": ""}
         initial_input, results = here["initial_input"], dict(here["results"])
         skipped, parallel_inputs = set(here["skipped"]), dict(here["parallel_inputs"])
 
     def frame(node_id: str) -> dict:
-        return {"workflow_id": workflow_id, "node_id": node_id, "definition": _fingerprint(definition),
+        return {"workflow_id": workflow_id, "node_id": node_id, "definition": _fingerprint(definition), "permissions": permissions,
                 "initial_input": initial_input, "results": dict(results), "skipped": sorted(skipped),
                 "parallel_inputs": dict(parallel_inputs)}
 

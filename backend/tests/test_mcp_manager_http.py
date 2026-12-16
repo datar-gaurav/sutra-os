@@ -86,7 +86,7 @@ async def test_streamable_http_session_discovers_tools(yielded, schema_attr):
         assert tool.name == "mcp_c43480e9_recall"
         assert set(tool.args) == {"query", "limit"}
 
-        manager._sessions.pop(server.id)  # ends the keep-alive loop
+        await manager.disconnect_server(server.id)  # ends the keep-alive loop
         await asyncio.wait_for(task, 5)
 
     assert seen == {"url": "http://host.docker.internal:8100/mcp", "auth": "Bearer t0ken"}

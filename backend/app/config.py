@@ -250,6 +250,7 @@ class Settings(BaseSettings):
     tool_gate_mode: str = "audit"
 
     # ── Durable runs (S2B, app/core/runs) ──────────────────────────────────
+    workflow_approval_hours: float = 24     # a workflow's approval gate; single actions always have 10 minutes
     runs_api_enabled: bool = False          # /api/runs; chat is the same either way
     runs_lease_seconds: int = 30            # a crashed executor's runs continue after this
     runs_max_concurrent: int = 4            # of which at most one background run

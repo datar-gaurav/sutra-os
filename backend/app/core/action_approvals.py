@@ -32,6 +32,7 @@ from typing import Any
 from sqlalchemy import func, select, text, update
 
 from app.core import action_policy as policy
+from app.core import gate_stats
 from app.core.redact import redact, redact_text
 from app.core.runs import store
 from app.middleware.correlation import get_request_id
@@ -66,14 +67,20 @@ class Answer:
 # ── The run's side ───────────────────────────────────────────────────────────
 
 
+def _refuse(action: policy.Action, reason: str) -> Answer:
+    """Nobody was asked, or the answer doesn't count. What a person rejected is counted as that."""
+    gate_stats.count(action.tool, action.kind, "refused")
+    return Answer(refusal=reason)
+
+
 async def check(db: Any, run: AgentRun, call_key: str, action: policy.Action) -> Answer:
     """May this call start now? The caller holds the run's lock and records the start in the same transaction."""
     if run.tentative or (run.request or {}).get("tentative"):
-        return Answer(refusal="it can't be used before the request is finished")
+        return _refuse(action, "it can't be used before the request is finished")
     try:
         digest = policy.digest(action, user_id=run.user_id, agent_id=run.agent_id, run_id=run.id)
     except (TypeError, ValueError):
-        return Answer(refusal="its arguments can't be shown to the user exactly")
+        return _refuse(action, "its arguments can't be shown to the user exactly")
     found = (await db.execute(select(ActionApproval).where(
         ActionApproval.run_id == run.id, ActionApproval.call_key == call_key, ActionApproval.status != "superseded",
     ).with_for_update())).scalar_one_or_none()
@@ -91,7 +98,7 @@ async def check(db: Any, run: AgentRun, call_key: str, action: policy.Action) ->
     if found.status == "approved":
         if problem := await _approver_problem(db, run, found):
             found.status = "rejected"
-            return Answer(refusal=problem)
+            return _refuse(action, problem)
         found.status, found.used_at = "used", _now()
         store.add_event(db, run, "approval_used", {"approval_id": found.id, "tool": found.tool})
         return Answer(go=True)
@@ -105,7 +112,7 @@ async def _ask(db, run: AgentRun, call_key: str, action: policy.Action, digest: 
     asked = (await db.execute(
         select(func.count()).select_from(ActionApproval).where(ActionApproval.run_id == run.id))).scalar_one()
     if asked >= MAX_PER_RUN:
-        return Answer(refusal="this task has asked for too many approvals")
+        return _refuse(action, "this task has asked for too many approvals")
     before = (await db.execute(
         select(RunEffect.tool).where(RunEffect.run_id == run.id).order_by(RunEffect.created_at))).scalars()
     shown = redact(action.arguments)
@@ -121,6 +128,7 @@ async def _ask(db, run: AgentRun, call_key: str, action: policy.Action, digest: 
     await db.flush()
     store.add_event(db, run, "approval_requested", {
         "approval_id": approval.id, "tool": action.tool, "kind": action.kind, "touch_id": action.touch_id})
+    gate_stats.count(action.tool, action.kind, "asked")
     return Answer(waiting_for=approval.id)
 
 
@@ -131,6 +139,7 @@ async def _passed(db, approval: ActionApproval) -> bool:
 
 def _expire(db, run: AgentRun, approval: ActionApproval) -> None:
     approval.status = "expired"
+    gate_stats.count(approval.tool, approval.kind, "expired")
     store.add_event(db, run, "approval_expired", {"approval_id": approval.id, "tool": approval.tool})
 
 
@@ -267,6 +276,7 @@ async def decide(
             "via": via, "device_id": approval.device_id})
         await db.commit()
         await db.refresh(approval)
+    gate_stats.count(approval.tool, approval.kind, approval.status)
     store.notify(run_id)
     return approval
 

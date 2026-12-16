@@ -587,6 +587,7 @@ class JobResponse(BaseModel):
     notify_telegram_chat_id: str | None
     last_run_at: datetime | None
     last_run_status: str | None
+    permission: str = "not_needed"  # or permitted, waiting, audited; see core/service_permissions.py
     created_at: datetime
     updated_at: datetime
 

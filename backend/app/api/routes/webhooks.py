@@ -12,7 +12,8 @@ from app.api.schemas import (
     WebhookSubscriptionUpdate,
     WebhookDeliveryResponse,
 )
-from app.core.security import get_current_user
+from app.core import service_permissions
+from app.core.security import Caller, get_caller, get_current_user
 from app.core.vault import encrypt_secret
 from app.db.session import get_db
 from app.models.user import User
@@ -21,6 +22,11 @@ from app.models.webhook import WEBHOOK_EVENTS, WebhookDelivery, WebhookSubscript
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
+
+
+async def _set_up(db: AsyncSession, sub: WebhookSubscription, caller: Caller, before: dict | None = None) -> None:
+    await service_permissions.set_up(db, f"webhook:{sub.id}", service_permissions.webhook_definition(sub),
+                                     via=caller.via, user_id=caller.user.id, before=before)
 
 
 # ─── Supported events list ────────────────────────────────────────────────────
@@ -55,6 +61,7 @@ async def create_subscription(
     payload: WebhookSubscriptionCreate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    caller: Caller = Depends(get_caller),
 ):
     sub = WebhookSubscription(
         created_by=current_user.id,
@@ -67,6 +74,8 @@ async def create_subscription(
         headers=payload.headers or {},
     )
     db.add(sub)
+    await db.flush()
+    await _set_up(db, sub, caller)
     await db.commit()
     await db.refresh(sub)
     logger.info(f"Created webhook subscription {sub.id}: {sub.name} → {sub.url}")
@@ -91,11 +100,13 @@ async def update_subscription(
     payload: WebhookSubscriptionUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    caller: Caller = Depends(get_caller),
 ):
     sub = await db.get(WebhookSubscription, sub_id)
     if not sub or sub.created_by != current_user.id:
         raise HTTPException(404, "Webhook subscription not found")
 
+    before = service_permissions.webhook_definition(sub)
     update_data = payload.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         if field == "secret" and value:
@@ -104,6 +115,7 @@ async def update_subscription(
             value = str(value)
         setattr(sub, field, value)
 
+    await _set_up(db, sub, caller, before)
     await db.commit()
     await db.refresh(sub)
     return sub
@@ -119,6 +131,7 @@ async def delete_subscription(
     if not sub or sub.created_by != current_user.id:
         raise HTTPException(404, "Webhook subscription not found")
     await db.delete(sub)
+    await service_permissions.forget(db, f"webhook:{sub_id}")
     await db.commit()
 
 

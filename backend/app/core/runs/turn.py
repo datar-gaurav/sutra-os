@@ -18,7 +18,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from sqlalchemy import select
 
-from app.core import action_approvals, action_policy, vault
+from app.core import action_approvals, action_policy, gate_stats, vault
 from app.core.execution_profile import outside_limit
 from app.core.read_only_tools import is_read_only
 from app.core.redact import redact, redact_text
@@ -26,8 +26,10 @@ from app.core.runs import store
 from app.core.runs.checkpoints import RunSaver
 from app.core.turn_run import (
     NeedsApproval,
+    NotStarted,
     TurnRun,
     UnsafeToRetry,
+    count,
     inside_tool,
     mark_tool_error,
     message_text,
@@ -156,6 +158,7 @@ class DurableTurn(TurnRun):
         if request.tool is None:
             return await execute(request)  # not one of the agent's tools: an error message, nothing runs
         if outside_limit(call["name"]):
+            count(request, action_policy.describe(call["name"], call["args"]), "refused")
             return refusal(call)  # nothing is recorded, because nothing starts
         self._open += 1
         try:
@@ -176,6 +179,10 @@ class DurableTurn(TurnRun):
         try:
             with inside_tool():
                 result = await execute(request)
+        except NotStarted as e:
+            result = not_run(call, str(e))
+            await self._finish(key, "failed", {"content": result.content, "status": result.status})
+            return result
         except Exception as e:
             # A tool that fails part-way may have acted, for example a request that timed out.
             await self._finish(key, "failed" if read_only else "unknown", {"error": type(e).__name__})
@@ -205,10 +212,10 @@ class DurableTurn(TurnRun):
         if self.problem:  # whoever caught it and tried again: nothing runs after that
             raise self.problem
         action = action_policy.describe(call["name"], call["args"])
-        gated = action_policy.needs_approval(action)
+        gated, audited = action_policy.needs_approval(action), False
         if gated and not action_policy.enforced():
             action_policy.note_audit(action)
-            gated = False
+            gated, audited = False, True
         if self.stopping:
             raise self._stop(RunStopped(self.stopping))
         if self.before_event:
@@ -237,6 +244,8 @@ class DurableTurn(TurnRun):
                                    arguments=redact(call["args"]), lease_token=self.lease.token)
                 db.add(effect)
                 await db.flush()
+                if not audited:
+                    gate_stats.count(action.tool, action.kind, "allowed")
             elif effect.status == "resolved":
                 return self._message(call, _RESOLVED[effect.resolution])
             elif effect.status == "returned" or effect.status == "failed" and not read_only:
@@ -284,6 +293,7 @@ class DurableTurn(TurnRun):
     def _mark_unknown(db: Any, run: Any, effect: RunEffect) -> None:
         if effect.status != "unknown":
             effect.status = "unknown"
+            gate_stats.count(effect.tool, action_policy.classify(effect.tool, effect.arguments), "unknown")
             store.add_event(db, run, "effect_unknown",
                             {"effect_id": effect.id, "tool": effect.tool, "read_only": False})
 
@@ -294,6 +304,8 @@ class DurableTurn(TurnRun):
                     select(RunEffect).where(RunEffect.run_id == run.id, RunEffect.call_key == key)
                 )).scalar_one()
                 effect.status, effect.result = status, _seal(result)
+                if status == "unknown":
+                    gate_stats.count(effect.tool, action_policy.classify(effect.tool, effect.arguments), "unknown")
                 store.add_event(db, run, "tool_end",
                                 {"effect_id": effect.id, "tool": effect.tool, "status": status},
                                 redact_text(_text((result or {}).get("content", "")))[:_MAX_EVENT_CHARS])
