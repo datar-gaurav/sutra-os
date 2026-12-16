@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from app.core import automations
+from app.core.security import get_current_user
 from app.db.session import get_db
 from app.models.workflow import Workflow
 from pydantic import BaseModel
@@ -39,7 +41,7 @@ async def list_workflows(db: AsyncSession = Depends(get_db)):
     return result.scalars().all()
 
 @router.post("/", response_model=WorkflowResponse, status_code=201)
-async def create_workflow(data: WorkflowCreate, db: AsyncSession = Depends(get_db)):
+async def create_workflow(data: WorkflowCreate, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     # Validate DAG before saving (skip for empty/new workflows)
     if data.definition and data.definition.get("nodes"):
         from app.core.workflow_engine import validate_workflow_dag
@@ -48,6 +50,7 @@ async def create_workflow(data: WorkflowCreate, db: AsyncSession = Depends(get_d
             raise HTTPException(status_code=422, detail={"validation_errors": errors})
 
     workflow = Workflow(
+        owner_user_id=user.id,
         name=data.name,
         description=data.description,
         schedule_interval=data.schedule_interval,
@@ -119,15 +122,13 @@ class WorkflowExecute(BaseModel):
 
 @router.post("/{workflow_id}/execute")
 async def execute_workflow_route(workflow_id: str, data: Optional[WorkflowExecute] = None, db: AsyncSession = Depends(get_db)):
-    import asyncio
     workflow = await db.get(Workflow, workflow_id)
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
 
     from app.core.scheduler import execute_workflow
     initial_input = data.initial_input if data else ""
-    # Run in background so the endpoint returns immediately
-    asyncio.create_task(execute_workflow(workflow_id, initial_input=initial_input))
+    await automations.begin(workflow.enforce_approvals, execute_workflow(workflow_id, initial_input=initial_input))
     return {"status": "started"}
 
 
@@ -389,7 +390,9 @@ class WorkflowImportRequest(BaseModel):
 
 
 @router.post("/import", response_model=WorkflowResponse, status_code=201)
-async def import_workflow(data: WorkflowImportRequest, db: AsyncSession = Depends(get_db)):
+async def import_workflow(
+    data: WorkflowImportRequest, db: AsyncSession = Depends(get_db), user=Depends(get_current_user),
+):
     """
     Import a workflow from a JSON export or a Markdown definition.
     Markdown format is Claude-friendly — Claude can generate workflows as Markdown
@@ -423,6 +426,7 @@ async def import_workflow(data: WorkflowImportRequest, db: AsyncSession = Depend
             raise HTTPException(status_code=422, detail={"validation_errors": errors})
 
     workflow = Workflow(
+        owner_user_id=user.id,
         name=name,
         description=description,
         schedule_interval=schedule_interval,
@@ -446,7 +450,9 @@ class WorkflowGenerateRequest(BaseModel):
 
 
 @router.post("/generate", response_model=WorkflowResponse, status_code=201)
-async def generate_workflow_from_text(data: WorkflowGenerateRequest, db: AsyncSession = Depends(get_db)):
+async def generate_workflow_from_text(
+    data: WorkflowGenerateRequest, db: AsyncSession = Depends(get_db), user=Depends(get_current_user),
+):
     """Generate a workflow from a natural language description using an LLM."""
     from app.core.llm_registry import llm_registry
     from app.models.agent import Agent
@@ -540,6 +546,7 @@ Start --> <Step Name>"""
                 logger.warning("Generated workflow has validation warnings: %s", errors)
 
         workflow = Workflow(
+            owner_user_id=user.id,
             name=name,
             description=description,
             schedule_interval=schedule_interval,

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
-from app.core import action_approvals, action_policy
+from app.core import action_approvals, action_policy, automations
 from app.core.agent_manager import agent_manager
 from app.core.execution_profile import (
     agent_is_private,
@@ -211,6 +211,7 @@ class RunExecutor:
 
     def _done(self, task: asyncio.Task) -> None:
         self._active.pop(task, None)
+        automations.executor.wake()  # it may be waiting for this run
         self.wake()  # its conversation's next run may start
         if not task.cancelled() and task.exception():
             # The lease runs out and the run is picked up again.
@@ -309,7 +310,8 @@ class RunExecutor:
             message = await self._begin(run, turn)
             from app.core.browser_session_manager import current_conversation_id
 
-            current_conversation_id.set(str(run.conversation_id))
+            current_conversation_id.set(str(run.conversation_id or run.id))
+            automations.acting_for.set(run.user_id)
             async with store.session() as db:
                 history = []
                 if not turn.has_steps and run.conversation_id:
@@ -319,7 +321,8 @@ class RunExecutor:
                         db, run.conversation_id, exclude_last=run.user_message_id is not None)
                 error = None
                 async for chunk in orchestrator.stream_message(
-                    agent_id=run.agent_id, message=message, chat_history=history, db=db,
+                    agent_id=run.agent_id, message=message, chat_history=history,
+                    db=db if request.get("memory", True) else None,
                     purpose_override_id=request.get("purpose_override_id"), turn=turn,
                 ):
                     if chunk["type"] == "token":
@@ -338,6 +341,8 @@ class RunExecutor:
     async def _begin(self, run: AgentRun, turn: DurableTurn) -> str:
         """Add the user's message to the conversation, once. Returns the text for the model."""
         request = run.request or {}
+        if run.conversation_id is None and request.get("automation"):
+            return request["message"]
         if run.user_message_id is None:
             if request.get("tentative"):
                 if not await self._switches_project(run):
@@ -409,6 +414,9 @@ class RunExecutor:
         async with store.fenced(turn.lease) as (db, locked):
             if status == "waiting_approval" and not await action_approvals.still_pending(db, problem.ids):
                 status = "queued"  # answered before the run had stopped
+            if status in ("paused", "queued", "waiting_approval") and locked.stop_requested:
+                # Asked for since this executor last looked. Without this a cancelled run could go on.
+                status, error = ("cancelled", "Cancelled.") if locked.stop_requested == "cancel" else ("paused", None)
             ended = status not in ("paused", "queued", "waiting_approval")
             if ended and locked.conversation_id and not locked.tentative:
                 await conversation.save_request(db, locked)  # a tentative run that was confirmed meanwhile

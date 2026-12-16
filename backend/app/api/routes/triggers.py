@@ -1,11 +1,11 @@
 """Agent Triggers API — webhook / schedule / manual event triggers."""
 
-from datetime import datetime, timezone
-
-from fastapi import APIRouter, Depends, HTTPException, Request, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import automations
+from app.core.security import get_current_user
 from app.db.session import get_db
 from app.models.trigger import AgentTrigger, TriggerType
 
@@ -25,8 +25,9 @@ async def list_triggers(
 
 
 @router.post("/", status_code=201)
-async def create_trigger(data: dict, db: AsyncSession = Depends(get_db)):
+async def create_trigger(data: dict, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
     trigger = AgentTrigger(
+        owner_user_id=user.id,
         agent_id=data["agent_id"],
         name=data["name"],
         description=data.get("description"),
@@ -97,7 +98,6 @@ async def delete_trigger(trigger_id: str, db: AsyncSession = Depends(get_db)):
 @router.post("/{trigger_id}/fire")
 async def fire_trigger_manual(
     trigger_id: str,
-    background_tasks: BackgroundTasks,
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
@@ -112,11 +112,9 @@ async def fire_trigger_manual(
     except Exception:
         pass
 
-    async def _do_fire():
-        from app.core.goal_engine import fire_trigger
-        await fire_trigger(trigger_id, payload)
+    from app.core.goal_engine import fire_trigger
 
-    background_tasks.add_task(_do_fire)
+    await automations.begin(trigger.enforce_approvals, fire_trigger(trigger_id, payload))
     return {"message": f"Trigger '{trigger.name}' fired"}
 
 
@@ -128,7 +126,6 @@ public_router = APIRouter(prefix="/triggers", tags=["triggers-public"])
 @public_router.post("/webhook/{token}")
 async def webhook_fire(
     token: str,
-    background_tasks: BackgroundTasks,
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
@@ -150,9 +147,8 @@ async def webhook_fire(
     except Exception:
         pass
 
-    async def _do_fire():
-        from app.core.goal_engine import fire_trigger
-        await fire_trigger(trigger.id, payload)
+    from app.core.goal_engine import fire_trigger
 
-    background_tasks.add_task(_do_fire)
+    # A durable one is stored before the sender is told that it was received.
+    await automations.begin(trigger.enforce_approvals, fire_trigger(trigger.id, payload))
     return {"received": True, "trigger": trigger.name}

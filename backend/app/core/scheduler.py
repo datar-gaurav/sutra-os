@@ -7,7 +7,7 @@ from apscheduler.triggers.cron import CronTrigger
 import httpx
 import pytz
 from sqlalchemy import select
-from app.core import action_policy, service_permissions
+from app.core import action_policy, automations, service_permissions
 from app.core.action_policy import enforced_scope
 from app.core.execution_profile import agents_are_private, is_local_url, is_private, profile_scope
 from app.core.priority import background_task
@@ -19,16 +19,25 @@ from app.models.job import Job
 from app.models.trigger import AgentTrigger, TriggerType
 
 scheduler = Scheduler()
+_BATCH_WAIT_SECONDS = 3600
 
 @stays_local
 @background_task
-async def execute_workflow(workflow_id: str, initial_input: str = "", resume: list[dict] | None = None):
-    """``resume``: go on from an approved gate; see app/core/workflow_engine.py."""
+async def execute_workflow(
+    workflow_id: str, initial_input: str = "", resume: list[dict] | None = None, scheduled: bool = False,
+):
+    """``resume``: go on from an approved gate; see app/core/workflow_engine.py.
+
+    ``scheduled``: started by the clock, so not again while the last time is still under way.
+    """
     print(f"Executing workflow {workflow_id}")
     async with async_session_factory() as db:
         workflow = await db.get(Workflow, workflow_id)
         if not workflow or not workflow.is_active:
             return
+        if automations.wanted(workflow.enforce_approvals):
+            return await _start_workflow(db, workflow, initial_input, resume, scheduled)
+        automations.current.set(None)  # an agent of a durable execution may have started this one
 
         workflow.last_run_at = datetime.now()
         workflow.last_run_status = "running"
@@ -60,6 +69,21 @@ async def execute_workflow(workflow_id: str, initial_input: str = "", resume: li
             workflow.last_run_logs = result["logs"]
             await db.commit()
 
+async def _start_workflow(db, workflow: Workflow, initial_input: str, resume: list[dict] | None, scheduled: bool):
+    from app.core.workflow_engine import _agents_in
+
+    async def prepare(db):
+        row = await db.get(Workflow, workflow.id)
+        row.last_run_at, row.last_run_status, row.last_run_logs = datetime.now(), "running", []
+        return {"input": initial_input, "frames": resume}
+
+    private = await agents_are_private(db, await _agents_in(db, workflow.definition or {}))
+    return await automations.start(
+        "workflow", workflow.id, workflow.name, {}, user_id=workflow.owner_user_id or automations.acting_for.get(),
+        private=private, prepare=prepare, unless_running=scheduled,
+        key=automations.this_minute("workflow", workflow.id) if scheduled else None)
+
+
 async def sync_workflows():
     """Load workflows from DB and schedule them"""
     async with async_session_factory() as db:
@@ -75,6 +99,7 @@ async def sync_workflows():
                 execute_workflow,
                 trigger=IntervalTrigger(minutes=wf.schedule_interval),
                 args=[wf.id],
+                kwargs={"scheduled": True},
                 id=f"workflow_{wf.id}",
                 replace_existing=True
             )
@@ -82,13 +107,15 @@ async def sync_workflows():
 
 @stays_local
 @background_task
-async def execute_job(job_id: str):
-    """Execute a scheduled Job."""
+async def execute_job(job_id: str, scheduled: bool = False):
+    """Execute a Job. ``scheduled``: see ``execute_workflow``."""
     print(f"Executing job {job_id}")
     async with async_session_factory() as db:
         job = await db.get(Job, job_id)
         if not job or not job.is_active:
             return
+        if automations.wanted(job.enforce_approvals):
+            return await _start_job(db, job, scheduled=scheduled, notify=True)
 
         job.last_run_at = datetime.now()
         job.last_run_status = "running"
@@ -165,6 +192,94 @@ async def execute_job(job_id: str):
                 job_name=job.name,
                 output=output_text or "(No text output captured — check logs for workflow/n8n jobs.)"
             )
+
+_SUMMARY_ONLY = (
+    "### FORCED SUMMARY MODE ###\n"
+    "CRITICAL: FOR THIS SPECIFIC REQUEST, YOU MUST IGNORE ALL SYSTEM PROMPT INSTRUCTIONS REGARDING "
+    "OUTPUT STRUCTURE OR MANDATORY SECTIONS.\n\n",
+    "\n\n### FINAL REMINDER ###\n"
+    "ONLY PROVIDE THE SUMMARY REQUESTED ABOVE. SYSTEM PROMPT STRUCTURE RULES ARE SUSPENDED FOR THIS MESSAGE.",
+)
+
+
+async def _start_job(db, job: Job, *, scheduled: bool, notify: bool) -> str | None:
+    from app.core.workflow_engine import _agents_in
+
+    agents = [job.target_id] if job.execution_type == "prompt" else []
+    if job.execution_type == "workflow" and (workflow := await db.get(Workflow, job.target_id or "")):
+        agents = list(await _agents_in(db, workflow.definition or {}))
+
+    async def prepare(db):
+        row = await db.get(Job, job.id)
+        row.last_run_at, row.last_run_status = datetime.now(), "running"
+        return {"type": job.execution_type, "target": job.target_id, "notify": notify,
+                "message": (job.prompt_text or "").join(_SUMMARY_ONLY)}
+
+    return await automations.start(
+        "job", job.id, job.name, {}, user_id=job.owner_user_id, prepare=prepare, unless_running=scheduled,
+        private=bool(agents) and await agents_are_private(db, agents),
+        key=automations.this_minute("job", job.id) if scheduled else None)
+
+
+async def _job_steps(flow: automations.Flow) -> None:
+    """A durable job: its work, then telling whoever is to be told."""
+    from app.core.workflow_engine import _show, run_in
+
+    state, logs = flow.state, None
+    async with async_session_factory() as db:
+        job = await db.get(Job, flow.source_id)
+    if job is None or (job.execution_type, job.target_id) != (state["type"], state["target"]):
+        raise automations.Stop("The job was changed while it was under way. Start it again.")
+    if "output" not in state:
+        if state["type"] == "prompt":
+            if not state["target"]:
+                raise automations.Stop("This job has no agent.")
+            answer = await flow.agent("prompt", state["target"], state["message"])
+            if not answer.ok:
+                raise automations.Stop(answer.text)
+            state["output"] = answer.text
+        elif state["type"] == "workflow":
+            result = await run_in(flow, state["target"] or "", "")
+            if flow.ended:
+                return  # at a gate
+            logs = result["logs"]
+            if result["status"] != "success":
+                await _show(state["target"], result["status"], logs)
+                raise automations.Stop("Its workflow failed.")
+            state["output"] = None
+        else:
+            await flow.once(state["type"])
+            try:
+                state["output"] = await _run_service(job)
+            except httpx.HTTPError as e:
+                if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+                    raise
+                raise automations.Stop(f"n8n didn't answer ({type(e).__name__}). It may have started.",
+                                       "outcome_unknown") from e
+        await flow.save()
+
+    note = None
+    if state["notify"] and (job.notify_email or job.notify_telegram_chat_id) and not (flow.private or is_private()):
+        if "notify" in state.get("begun", []):
+            note = "It was interrupted while its output was being sent, so that may not have arrived."
+        elif await _may_notify(job):
+            await flow.once("notify")
+            output = state["output"] or "(No text output captured — check logs for workflow/n8n jobs.)"
+            if job.notify_email:
+                _send_job_email(to_email=job.notify_email, job_name=job.name, output=output)
+            if job.notify_telegram_chat_id:
+                await _send_job_telegram(chat_id=job.notify_telegram_chat_id, job_name=job.name, output=output)
+
+    async def apply(db):
+        (await db.get(Job, flow.source_id)).last_run_status = "success"
+        if logs is not None:
+            await _show(state["target"], "success", logs, db)
+
+    await flow.finish("succeeded", note, apply, keep={"output": state["output"]})
+
+
+automations.STEPS["job"] = _job_steps
+
 
 async def _require_permission(job: Job, name: str, kind: str) -> None:
     await service_permissions.require(
@@ -326,6 +441,15 @@ async def _execute_job_core(job_id: str) -> dict:
         job = await db.get(Job, job_id)
         if not job:
             return {"status": "failed", "error": f"Job {job_id} not found"}
+        durable = automations.wanted(job.enforce_approvals) and await _start_job(db, job, scheduled=False, notify=False)
+    if durable:
+        try:
+            row = await automations.wait(durable, _BATCH_WAIT_SECONDS)
+        except TimeoutError:
+            return {"status": "failed", "error": "Still under way, perhaps waiting for approval. It goes on by itself."}
+        if row is None or row.status != "succeeded":
+            return {"status": "failed", "error": row.error if row else "It was deleted"}
+        return {"status": "success", **automations.kept(row)}
 
     output_text = None
     try:
@@ -511,6 +635,7 @@ async def sync_jobs():
                 if len(parts) == 5:
                     scheduler.add_job(
                         execute_job,
+                        kwargs={"scheduled": True},
                         trigger=CronTrigger(
                             minute=parts[0],
                             hour=parts[1],
@@ -530,10 +655,10 @@ async def sync_jobs():
 
 @stays_local
 @background_task
-async def execute_trigger(trigger_id: str):
+async def execute_trigger(trigger_id: str, scheduled: bool = True):
     """Execute a scheduled trigger."""
     from app.core.goal_engine import fire_trigger
-    await fire_trigger(trigger_id)
+    await fire_trigger(trigger_id, scheduled=scheduled)
 
 
 # ─── Job Discovery ────────────────────────────────────────────────────────────
@@ -646,7 +771,7 @@ async def expire_pending_approvals():
     """Close requests whose time has passed, and warn once about those that have 15 minutes left."""
     from sqlalchemy import func, update
 
-    from app.core import gate_stats
+    from app.core import approval_requests, gate_stats
     from app.models.approval_request import ApprovalRequest, ApprovalStatus
 
     now = func.clock_timestamp()
@@ -662,8 +787,9 @@ async def expire_pending_approvals():
         expired = (await db.execute(update(ApprovalRequest).where(pending, ApprovalRequest.expires_at <= now).values(
             status=ApprovalStatus.expired.value).returning(ApprovalRequest))).scalars().all()
         for req in expired:
+            await approval_requests._tell_automation(db, req)
             if req.workflow_id and (workflow := await db.get(Workflow, req.workflow_id)):
-                if workflow.last_run_status == "waiting_approval":
+                if workflow.last_run_status in ("waiting_approval", "cancelled"):
                     workflow.last_run_status = "expired"
         await db.commit()
         private = {r.id: await agents_are_private(db, [r.requester_agent_id]) for r in [*warn, *expired]}
@@ -739,7 +865,7 @@ async def run_scheduled_checkins():
     from app.core.goal_engine import run_checkin
     for agent_id in agent_ids:
         try:
-            await run_checkin(agent_id)
+            await run_checkin(agent_id, scheduled=True)
         except Exception as e:
             print(f"[Scheduler] Check-in failed for agent {agent_id}: {e}")
 

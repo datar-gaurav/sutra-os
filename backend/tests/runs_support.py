@@ -142,10 +142,15 @@ async def _program(mode, url, log):
     await start_agent(url)
     executor = RunExecutor()
     await executor.start()
+    if os.environ.get("AUTOMATIONS"):  # DATABASE_URL is the test database, too
+        from app.core import automations
+        await automations.executor.start()
     print("ready", flush=True)
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     await stop.wait()
+    if os.environ.get("AUTOMATIONS"):
+        await automations.executor.stop()
     await executor.stop()
 
 

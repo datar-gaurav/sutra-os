@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core import action_approvals as approvals
+from app.core import automations
 from app.core.runs.executor import run_executor
 from app.core.security import Caller, get_caller, require_session
 from app.models.action_approval import ActionApproval, ApprovalDevice
@@ -60,7 +61,9 @@ async def _try(operation):
 @router.get("/")
 async def list_open(run_id: str | None = None, caller: Caller = Depends(get_caller)):
     """What is waiting for this user now."""
-    return [_approval(a) for a in await approvals.list_open(caller.user.id, run_id)]
+    open_ = await approvals.list_open(caller.user.id, run_id)
+    automation = await automations.of_runs([a.run_id for a in open_ if a.run_id])
+    return [{**_approval(a), "automation": automation.get(a.run_id)} for a in open_]
 
 
 @router.get("/devices")

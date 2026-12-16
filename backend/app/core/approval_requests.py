@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import func, select
 
-from app.core import gate_stats
+from app.core import automations, gate_stats
 from app.core.action_approvals import SCREEN, SESSION, Denied, audit
 from app.db.session import async_session_factory
 from app.models.approval_request import ApprovalRequest, ApprovalStatus
@@ -38,6 +38,7 @@ async def decide(
             raise Denied(f"Request is already {req.status}", 400)
         if req.expires_at and (await db.execute(select(func.clock_timestamp() >= req.expires_at))).scalar_one():
             req.status = ApprovalStatus.expired.value
+            await _tell_automation(db, req)
             await db.commit()
             gate_stats.count(_kind_of(req), "request", "expired")
             raise Denied("Approval request has expired", 400)
@@ -47,13 +48,22 @@ async def decide(
         if approve:
             req.used_at = req.decided_at
         audit(db, user_id, "approve_request" if approve else "reject_request", "approval_request", req.id, {"via": via})
+        await _tell_automation(db, req)
         await db.commit()
         await db.refresh(req)
+    automations.executor.wake()
     gate_stats.count(_kind_of(req), "request", "approved" if approve else "rejected")
     if approve:
         _start(_follow_up(req))
     await _announce(req)
     return req
+
+
+async def _tell_automation(db, req: ApprovalRequest) -> None:
+    """A durable workflow waits at this gate. Same transaction, so the answer can't get lost."""
+    if id_ := (req.context or {}).get("automation"):
+        why = {"rejected": "It was rejected at an approval gate.", "expired": "Nobody approved it in time."}
+        await automations.answered(db, id_, req.status == ApprovalStatus.approved.value, why.get(req.status, ""))
 
 
 def _kind_of(req: ApprovalRequest) -> str:
@@ -98,8 +108,9 @@ async def _follow_up(req: ApprovalRequest) -> None:
     try:
         if req.workflow_id and (frames := (req.context or {}).get("execution")):
             from app.core.scheduler import execute_workflow
+            from app.core.workflow_engine import approved
 
-            await execute_workflow(req.workflow_id, resume=frames)
+            await execute_workflow(req.workflow_id, resume=approved(frames))
         if action == "run_prompt":
             await _run_prompt(req, payload)
         elif action == "complete_goal":

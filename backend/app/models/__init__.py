@@ -35,6 +35,7 @@ from .memory import Memory
 from .memory_embedding import MemoryEmbedding
 from .background_job import BackgroundJob
 from .action_approval import ActionApproval, ApprovalDevice
+from .automation import AutomationRun
 from .authorization import GateCount, ServicePermission
 from .agent_run import AgentRun, RunCheckpoint, RunCheckpointWrite, RunEffect, RunEvent
 from .project import Project

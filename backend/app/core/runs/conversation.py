@@ -28,6 +28,10 @@ async def save_request(db, run: AgentRun) -> None:
     message = Message(conversation_id=run.conversation_id, role="user", content=request["message"])
     db.add(message)
     await db.flush()
+    if request.get("automation"):  # not a person's words, so they neither switch the project nor are remembered
+        run.user_message_id = message.id
+        await db.flush()
+        return
     notice = ""
     project = await get_active_project(db, run.agent_id)
     new = await detect_project_switch(db, request["message"])
@@ -49,7 +53,7 @@ async def save_reply(db, run: AgentRun, status: str, text: str, error: str | Non
     db.add(Message(conversation_id=run.conversation_id, role="assistant", content=content,
                    tool_calls={"steps": steps} if steps else None, created_at=func.clock_timestamp()))
     agent = await db.get(Agent, run.agent_id)
-    if status != "succeeded" or agent is None:
+    if status != "succeeded" or agent is None or run.request.get("automation"):
         return False
     from app.core.memory_extraction import after_turn
 
