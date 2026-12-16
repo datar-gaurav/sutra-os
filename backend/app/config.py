@@ -31,6 +31,13 @@ class Settings(BaseSettings):
     # private_local applies to every agent and background job; agents can also
     # opt in one by one.
     execution_profile: str = "standard"
+    # "connected" or "private_local" for the whole installation; see app/core/deployment.py.
+    # private_local can't be undone in the UI, and Sutra doesn't start unless its network
+    # protection works. Not set, it counts as private_local once there is a private agent.
+    deployment_profile: str = ""
+    # Programs a private deployment may start besides a few that only describe the machine.
+    # Sutra can't see what they connect to.
+    private_local_allowed_programs: str = ""
     # Hosts besides this machine that private turns may contact (comma-separated).
     # "mlflow" is the tracing container of the bundled Compose file.
     private_local_allowed_hosts: str = "mlflow"

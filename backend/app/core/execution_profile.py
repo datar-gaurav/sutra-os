@@ -15,13 +15,16 @@ Enforcement points:
   - the embedding service and the speech chains use local providers only
   - the agent factory filters tools, and each tool checks again when it runs
   - ``install_network_guard`` refuses outbound requests as a backstop
+  - ``app/core/deployment.py`` locks a whole installation and proves the backstop at start-up
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import ipaddress
 import logging
+import socket
 import sys
 from contextlib import contextmanager
 from typing import Any
@@ -35,6 +38,9 @@ PROFILES = (STANDARD, PRIVATE_LOCAL)
 
 _active: contextvars.ContextVar[str] = contextvars.ContextVar("execution_profile", default=STANDARD)
 _network_granted: contextvars.ContextVar[bool] = contextvars.ContextVar("network_granted", default=False)
+# Inside a tool that may start programs (a granted shell, MCP or network capability).
+_programs_granted: contextvars.ContextVar[bool] = contextvars.ContextVar("programs_granted", default=False)
+_quiet: contextvars.ContextVar[bool] = contextvars.ContextVar("quiet_blocks", default=False)
 
 # Capabilities held by every private agent up the call chain; None = no limit.
 _ceiling: contextvars.ContextVar[frozenset[str] | None] = contextvars.ContextVar("capability_ceiling", default=None)
@@ -50,7 +56,19 @@ class PrivacyViolation(RuntimeError):
     """An operation the private_local profile does not allow."""
 
 
+@contextmanager
+def quiet_blocks():
+    """For the start-up check, whose own attempts are no incidents."""
+    token = _quiet.set(True)
+    try:
+        yield
+    finally:
+        _quiet.reset(token)
+
+
 def _block(point: str, message: str) -> PrivacyViolation:
+    if _quiet.get():
+        return PrivacyViolation(message)
     blocked_counts[point] = blocked_counts.get(point, 0) + 1
     logger.warning("private_local blocked (%s): %s", point, message)
     return PrivacyViolation(f"Blocked by the private_local profile: {message}")
@@ -59,9 +77,26 @@ def _block(point: str, message: str) -> PrivacyViolation:
 # ── Which profile applies ────────────────────────────────────────────────────
 
 
+_locked = False  # a Private Local deployment; see app/core/deployment.py
+
+
+def lock_deployment() -> None:
+    """Keep this whole process private until it ends. No setting or agent can undo it."""
+    global _locked
+    _locked = True
+    install_network_guard()
+
+
+def deployment_locked() -> bool:
+    return _locked
+
+
 def system_profile() -> str:
     """The system-wide profile. An unrecognised value counts as private."""
     from app.core.system_settings import sys_settings
+
+    if _locked:
+        return PRIVATE_LOCAL
 
     value = str(sys_settings.get("execution_profile") or STANDARD).strip().lower()
     return STANDARD if value == STANDARD else PRIVATE_LOCAL
@@ -347,9 +382,11 @@ def guard_tools(tools: list, agent_config: dict[str, Any]) -> list:
                 _block("tool", f"{tool.name} needs the '{capability}' capability")
                 return f"Error: '{tool.name}' is not permitted for this agent ({capability} is off)."
             token = _network_granted.set(capability == "external_network")
+            programs = _programs_granted.set(capability in ("external_network", "desktop_control", "stdio_mcp"))
             try:
                 return await tool.ainvoke(kwargs)
             finally:
+                _programs_granted.reset(programs)
                 _network_granted.reset(token)
 
         return StructuredTool.from_function(
@@ -370,20 +407,101 @@ def check_outbound(host: str | None) -> None:
 
 
 def _audit(event: str, args: tuple) -> None:
-    # Catches what the HTTP hooks below don't (SMTP, raw sockets, other
-    # clients). Only public addresses are refused here: in Docker, Postgres and
-    # Redis sit on private ones.
-    if event != "socket.connect" or _network_granted.get() or not is_private():
+    # Catches what the HTTP hooks below don't: SMTP, raw sockets, DNS, other programs.
+    if event not in _AUDITED:
         return
-    address = args[1]
-    if not isinstance(address, tuple) or not address:
+    whole_system = system_profile() == PRIVATE_LOCAL
+    if not whole_system:
+        # A private turn beside standard ones: only public addresses are refused here,
+        # because in Docker Postgres and Redis sit on private ones.
+        if event == "socket.connect" and is_private() and not _network_granted.get() and _is_public(args[1]):
+            raise _block("socket", "connection to a public address")
         return
+    if event in _PROGRAM_EVENTS:
+        if not _programs_granted.get() and not _program_allowed(args):
+            raise _block("program", f"starting {_program_name(args)!r}, whose connections can't be checked")
+    elif _network_granted.get():
+        return
+    elif event in _CONNECT_EVENTS:
+        address = args[1] if len(args) > 1 else None
+        # Anything but an IP address is a Unix socket, which stays on this machine.
+        if isinstance(address, tuple) and address and not _address_allowed(str(address[0])):
+            raise _block("socket", f"connection to {address[0]}")
+    # Looking up an address asks nobody; connecting to it is checked on its own.
+    elif args and not _is_address(args[0]) and not _name_allowed(args[0]):
+        raise _block("dns", f"lookup of {args[0]}")
+
+
+_CONNECT_EVENTS = frozenset({"socket.connect", "socket.sendto", "socket.sendmsg"})
+_LOOKUP_EVENTS = frozenset({"socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"})
+_PROGRAM_EVENTS = frozenset({"subprocess.Popen", "os.posix_spawn", "os.exec", "os.system"})
+_AUDITED = _CONNECT_EVENTS | _LOOKUP_EVENTS | _PROGRAM_EVENTS
+
+# Programs that Python's own libraries ask about this machine.
+_LOCAL_PROGRAMS = frozenset({
+    "uname", "sysctl", "ioreg", "sw_vers", "ldconfig", "lsb_release", "file", "cc", "gcc", "ld", "pbcopy", "pbpaste",
+})
+_LOCAL_GIT = frozenset({"version", "--version", "rev-parse", "cat-file"})
+
+_resolved: set[str] = set()  # addresses that allowed names turned out to have
+
+
+def infrastructure_urls() -> dict[str, str]:
+    from app.config import settings
+
+    return {"Postgres": settings.database_url, "Redis": settings.redis_url,
+            "the Celery broker": settings.celery_broker_url, "the Celery result store": settings.celery_result_backend}
+
+
+def _infrastructure_hosts() -> set[str]:
+    return {(urlsplit(u).hostname or "").lower() for u in infrastructure_urls().values()} - {""}
+
+
+def _is_public(address: Any) -> bool:
     try:
-        public = ipaddress.ip_address(str(address[0]).split("%")[0]).is_global
+        return ipaddress.ip_address(str(address[0]).split("%")[0]).is_global
+    except (ValueError, TypeError, IndexError):
+        return False
+
+
+def _address_allowed(host: str) -> bool:
+    return is_local_host(host.split("%")[0]) or host in _resolved or host.lower() in _infrastructure_hosts()
+
+
+def _name_allowed(host: Any) -> bool:
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    if not host:
+        return True  # this machine
+    host = str(host)
+    return is_local_host(host) or host.lower() in _infrastructure_hosts() or host == socket.gethostname()
+
+
+def _is_address(host: Any) -> bool:
+    try:
+        ipaddress.ip_address((host.decode("ascii", "replace") if isinstance(host, bytes) else str(host)).split("%")[0])
+        return True
     except ValueError:
-        return
-    if public:
-        raise _block("socket", "connection to a public address")
+        return False
+
+
+def _program_name(args: tuple) -> str:
+    program = args[0] if args else ""
+    argv = args[1] if len(args) > 1 else None
+    if not program and isinstance(argv, (list, tuple)) and argv:
+        program = argv[0]
+    return str(program.decode() if isinstance(program, bytes) else program)
+
+
+def _program_allowed(args: tuple) -> bool:
+    from app.config import settings
+
+    name = _program_name(args).rsplit("/", 1)[-1]
+    if name == "git":
+        argv = args[1] if len(args) > 1 and isinstance(args[1], (list, tuple)) else ()
+        return len(argv) > 1 and str(argv[1]) in _LOCAL_GIT
+    extra = {p.strip() for p in settings.private_local_allowed_programs.split(",") if p.strip()}
+    return name in _LOCAL_PROGRAMS or name in extra
 
 
 _guard_installed = False
@@ -451,5 +569,25 @@ def install_network_guard() -> None:
         aiohttp.ClientSession._request = guarded_request
     except ImportError:
         pass
+
+    # Remember the addresses of allowed names, so that connecting to them is allowed too.
+    lookup = socket.getaddrinfo
+
+    @functools.wraps(lookup)
+    def getaddrinfo(host, *args, **kwargs):
+        found = lookup(host, *args, **kwargs)
+        if host and not _is_address(host) and _name_allowed(host):
+            _resolved.update(str(entry[4][0]) for entry in found)
+        return found
+
+    socket.getaddrinfo = getaddrinfo
+
+    # asyncio looks names up in a thread that doesn't know which turn is asking.
+    async def loop_getaddrinfo(self, host, port, *, family=0, type=0, proto=0, flags=0):
+        context = contextvars.copy_context()
+        return await self.run_in_executor(
+            None, context.run, socket.getaddrinfo, host, port, family, type, proto, flags)
+
+    asyncio.BaseEventLoop.getaddrinfo = loop_getaddrinfo
 
     sys.addaudithook(_audit)

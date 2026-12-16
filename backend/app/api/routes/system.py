@@ -71,6 +71,14 @@ async def system_status():
     }
 
 
+@router.get("/network-protection")
+async def network_protection(_: User = Depends(get_current_user)):
+    """Whether this is a private deployment, if that was verified, and what was refused since the start."""
+    from app.core import deployment, scheduled_jobs
+
+    return {**deployment.status(), "skipped_jobs": dict(scheduled_jobs.skipped)}
+
+
 @router.post("/restart")
 async def restart_backend(current_user: User = Depends(get_current_user)):
     """Restart the backend by triggering uvicorn's --reload watcher.

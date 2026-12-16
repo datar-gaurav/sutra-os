@@ -1,7 +1,7 @@
 """Celery worker configuration."""
 
 from celery import Celery
-from celery.signals import worker_process_init
+from celery.signals import worker_init, worker_process_init
 
 from app.config import settings
 
@@ -22,6 +22,32 @@ celery_app.conf.update(
 
 # Register task modules so workers see them.
 celery_app.autodiscover_tasks(["app.tasks"])
+
+
+@worker_init.connect
+def _protect_worker(**_kwargs) -> None:
+    """Apply the deployment's network protection before any child process is forked.
+
+    Celery only logs an Exception raised here and goes on, so a failure has to end the process.
+    """
+    import asyncio
+
+    async def establish() -> None:
+        from app.core import deployment
+        from app.core.system_settings import sys_settings
+        from app.db.session import async_session_factory, engine
+
+        try:
+            async with async_session_factory() as db:
+                await sys_settings.load(db)
+                await deployment.establish(db)
+        finally:
+            await engine.dispose()  # its connections belong to this short-lived loop
+
+    try:
+        asyncio.run(establish())
+    except Exception as e:
+        raise SystemExit(f"Refusing to start the worker: {e}") from e
 
 
 @worker_process_init.connect

@@ -1717,6 +1717,9 @@ async def start_telegram_bot():
 
 async def send_telegram_message(chat_id: str, text: str):
     """Send a message to a specific chat ID."""
+    from app.core.execution_profile import check_outbound
+
+    check_outbound("api.telegram.org")
     global _application
 
     token = await get_telegram_bot_token()

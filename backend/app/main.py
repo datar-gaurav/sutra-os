@@ -110,16 +110,12 @@ async def lifespan(app: FastAPI):
     # Security startup checks (strict=True in production)
     run_startup_checks(strict=not settings.debug)
 
-    # MLflow tracing — failure-isolated, no-ops if MLFLOW_ENABLED=false or unreachable
-    try:
-        from app.core.tracing import init_tracing
-        init_tracing()
-    except Exception as e:
-        logger.warning(f"Tracing init wrapper failed: {e}")
-
     # Backstop for the private_local profile: refuse outbound requests
-    from app.core.execution_profile import install_network_guard
+    from app.core import deployment
+    from app.core.execution_profile import PRIVATE_LOCAL, install_network_guard, is_private, lock_deployment
     install_network_guard()
+    if deployment.configured() == PRIVATE_LOCAL:
+        lock_deployment()
 
     # Create database tables (dev mode — use Alembic migrations in production)
     async with engine.begin() as conn:
@@ -145,6 +141,19 @@ async def lifespan(app: FastAPI):
         logger.info("✅ System settings loaded.")
     except Exception as e:
         logger.warning(f"System settings load skipped: {e}")
+
+    # Deliberately not caught: a private deployment without working protection doesn't start.
+    # Nothing that may contact another machine comes before this.
+    from app.db.session import async_session_factory
+    async with async_session_factory() as db:
+        await deployment.establish(db)
+
+    # MLflow tracing — failure-isolated, no-ops if MLFLOW_ENABLED=false or unreachable
+    try:
+        from app.core.tracing import init_tracing
+        init_tracing()
+    except Exception as e:
+        logger.warning(f"Tracing init wrapper failed: {e}")
 
     # Start APScheduler
     logger.info("⏰ Starting APScheduler...")
@@ -809,28 +818,33 @@ async def lifespan(app: FastAPI):
 
     # Start Slack bot in background (if configured)
     slack_task = None
+    chat_bots = not is_private()
+    if not chat_bots:
+        logger.info("Private Local: Slack, WhatsApp and Telegram are not started.")
     try:
-        from app.integrations.slack_bot import start_slack_bot
-        slack_task = asyncio.create_task(start_slack_bot())
-        logger.info("🔌 Slack bot task scheduled.")
+        if chat_bots:
+            from app.integrations.slack_bot import start_slack_bot
+            slack_task = asyncio.create_task(start_slack_bot())
+            logger.info("🔌 Slack bot task scheduled.")
     except Exception as e:
         logger.warning(f"Slack bot not started: {e}")
 
     # Start WhatsApp bot (if configured)
     try:
-        from app.integrations.whatsapp_bot import setup_whatsapp
-        wa = setup_whatsapp(app)
-        if wa:
-            logger.info("📱 WhatsApp webhook routes registered.")
+        if chat_bots:
+            from app.integrations.whatsapp_bot import setup_whatsapp
+            if setup_whatsapp(app):
+                logger.info("📱 WhatsApp webhook routes registered.")
     except Exception as e:
         logger.warning(f"WhatsApp bot not started: {e}")
 
     # Start Telegram bot (if configured)
     telegram_task = None
     try:
-        from app.integrations.telegram_bot import start_telegram_bot
-        telegram_task = asyncio.create_task(start_telegram_bot())
-        logger.info("🛰️ Telegram bot task scheduled.")
+        if chat_bots:
+            from app.integrations.telegram_bot import start_telegram_bot
+            telegram_task = asyncio.create_task(start_telegram_bot())
+            logger.info("🛰️ Telegram bot task scheduled.")
     except Exception as e:
         logger.warning(f"Telegram bot not started: {e}")
 

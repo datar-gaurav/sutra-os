@@ -301,6 +301,11 @@ class SystemSettings:
         self._overrides: dict[str, Any] = {}
         self._loaded = False
 
+    @property
+    def loaded(self) -> bool:
+        """False if the overrides couldn't be read, and defaults are in use instead."""
+        return self._loaded
+
     def get(self, key: str) -> Any:
         """Get a setting value. Fast — reads from in-memory cache."""
         # 1. Check DB overrides (cached in memory)
@@ -370,6 +375,10 @@ class SystemSettings:
             except ValueError as e:
                 raise ValueError(f"model_thinking: {e}") from e
 
+        profile = updates.get("execution_profile")
+        if profile is not None:
+            await self._check_profile(str(profile))
+
         # Load existing config row
         result = await db.execute(
             select(SystemConfig).where(SystemConfig.id == "default")
@@ -396,6 +405,24 @@ class SystemSettings:
         self._overrides = dict(new_overrides)
 
         return self.get_all()
+
+    async def _check_profile(self, value: str) -> None:
+        """Don't promise a protection that doesn't work, or an opening that won't happen."""
+        from app.core import deployment
+        from app.core import execution_profile as ep
+
+        if value.strip().lower() == ep.STANDARD:
+            if ep.deployment_locked():
+                raise ValueError("This is a private_local deployment (DEPLOYMENT_PROFILE). It can't be changed here.")
+            return
+        before = self._overrides
+        self._overrides = {**before, "execution_profile": value}  # the check needs the profile in force
+        try:
+            await deployment.verify()
+        except deployment.NetworkProtectionError as e:
+            raise ValueError(str(e)) from e
+        finally:
+            self._overrides = before
 
     def _cast(self, key: str, value: Any) -> Any:
         """Cast a value to the correct type based on schema."""
