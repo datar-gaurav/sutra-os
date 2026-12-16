@@ -192,7 +192,8 @@ async def run_events(
                 if run.status in FINISHED:
                     return
                 try:
-                    await asyncio.wait_for(changed.wait(), _POLL_SECONDS)
+                    async with asyncio.timeout(_POLL_SECONDS):  # not wait_for: on 3.11 it can swallow a cancel
+                        await changed.wait()
                 except asyncio.TimeoutError:
                     quiet += _POLL_SECONDS
                     if quiet >= _KEEPALIVE_SECONDS:

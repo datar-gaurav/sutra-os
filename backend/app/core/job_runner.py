@@ -169,7 +169,8 @@ class JobRunner:
                     await asyncio.sleep(_POLL_SECONDS)
                 else:
                     try:
-                        await asyncio.wait_for(self._wake.wait(), _EMPTY_POLL_SECONDS)
+                        async with asyncio.timeout(_EMPTY_POLL_SECONDS):  # not wait_for: on 3.11 it can swallow a cancel
+                            await self._wake.wait()
                     except asyncio.TimeoutError:
                         pass
             except asyncio.CancelledError:

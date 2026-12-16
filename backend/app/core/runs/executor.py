@@ -177,7 +177,8 @@ class RunExecutor:
                     self._purged_at = time.time()  # wall clock: the monotonic one stops during sleep
                     await store.purge()
                 try:
-                    await asyncio.wait_for(self._wake.wait(), _POLL_SECONDS)
+                    async with asyncio.timeout(_POLL_SECONDS):  # not wait_for: on 3.11 it can swallow a cancel
+                        await self._wake.wait()
                 except asyncio.TimeoutError:
                     pass
             except asyncio.CancelledError:
@@ -256,7 +257,8 @@ class RunExecutor:
                         return
                 changed.clear()
                 try:
-                    await asyncio.wait_for(changed.wait(), 0.2 if stopping_since else interval)
+                    async with asyncio.timeout(0.2 if stopping_since else interval):  # not wait_for: on 3.11 it can swallow a cancel
+                        await changed.wait()
                 except asyncio.TimeoutError:
                     pass
 
@@ -357,7 +359,8 @@ class RunExecutor:
                 if now is None or not now.tentative:
                     return
                 try:
-                    await asyncio.wait_for(changed.wait(), _POLL_SECONDS)
+                    async with asyncio.timeout(_POLL_SECONDS):  # not wait_for: on 3.11 it can swallow a cancel
+                        await changed.wait()
                 except asyncio.TimeoutError:
                     pass
 
