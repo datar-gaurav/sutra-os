@@ -136,6 +136,16 @@ async def test_a_person_who_sets_it_up_permits_it(outside):
     assert await run(outside, made["id"], "job") == "failed" and outside.went == []
 
 
+async def test_the_summary_counts_what_the_list_shows(outside):
+    """Also a job that has no permission row, because it wasn't made through this API."""
+    await add(outside, Job(**job(**JOBS["n8n"][0])))
+    [listed] = (await outside.http("key", "GET", "/authorization/services")).json()
+    summary = (await outside.http("key", "GET", "/authorization/summary")).json()
+    assert listed["state"] == "waiting" and summary["now"]["services_waiting"] == 1
+    await outside.http("session", "POST", f"/authorization/services/{listed['subject']}/permit?digest={listed['digest']}")
+    assert (await outside.http("key", "GET", "/authorization/summary")).json()["now"]["services_waiting"] == 0
+
+
 async def test_a_script_that_changed_isnt_run(outside, tmp_path):
     made = (await outside.http("session", "POST", "/jobs/", **job(**JOBS["docker"][0]))).json()
     assert await run(outside, made["id"], "job") == "success"

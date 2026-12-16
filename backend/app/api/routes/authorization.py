@@ -33,13 +33,14 @@ async def summary(
     unknown = (await db.execute(select(func.count()).select_from(RunEffect).join(
         AgentRun, AgentRun.id == RunEffect.run_id).where(
         AgentRun.user_id == caller.user.id, RunEffect.status == "unknown"))).scalar_one()
-    waiting = (await db.execute(select(func.count()).select_from(ServicePermission).where(
-        ServicePermission.digest.is_(None)))).scalar_one()
+    # Their state, not their rows: one that was never permitted may have none.
+    waiting = [s for s in await service_permissions.services(db) if await service_permissions.state(
+        db, s.subject, s.definition, new=s.new) == service_permissions.WAITING]
     return {
         "mode": action_policy.mode(), "days": days,
         "totals": {o: sum(t[o] for t in tools) for o in gate_stats.OUTCOMES},
         "now": {"actions_pending": actions, "requests_pending": requests, "outcomes_unknown": unknown,
-                "services_waiting": waiting},
+                "services_waiting": len(waiting)},
         "tools": tools,
     }
 

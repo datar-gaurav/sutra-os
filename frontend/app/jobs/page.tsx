@@ -301,6 +301,11 @@ export default function JobsPage() {
                                                         {job.description}
                                                     </span>
                                                 )}
+                                                {job.permission === "waiting" && (
+                                                    <Link href="/approvals" className="text-xs text-amber-700 hover:underline mt-0.5">
+                                                        Doesn&apos;t run until you permit it under Approvals, Authorization.
+                                                    </Link>
+                                                )}
                                             </div>
                                         </div>
                                     </td>
