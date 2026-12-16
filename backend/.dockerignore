@@ -1,0 +1,13 @@
+# The image must not contain this installation's keys or data. Compose passes .env itself.
+.env
+.env.*
+!.env.example
+.venv
+.local
+.config
+.cache
+.pytest_cache
+.ruff_cache
+**/__pycache__
+**/.DS_Store
+*.egg-info

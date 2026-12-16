@@ -51,8 +51,8 @@ as unknown and isn't repeated.
 | `core/evolve_service.py` | reads competitors' repositories | reads; its proposals need approval |
 
 Reviews (`core/reviews.py`) start nothing in this process. The worker in `scripts/review_worker` runs a
-commit's tests on the Mac, in a sandbox without network or access to anything but its copy. Only it knows
-the repositories and commands. A signed-in person or allowed screen starts one; an agent needs Touch ID.
+commit's tests on the Mac, in a sandbox or a container without network or access to anything but its copy.
+Only it knows the repositories and commands. A signed-in person or allowed screen starts one; an agent needs Touch ID.
 Nothing starts one by itself.
 
 ## Tool servers and browser

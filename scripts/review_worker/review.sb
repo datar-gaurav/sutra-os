@@ -34,8 +34,6 @@
 ; Postgres for a review runs in here as well.
 (allow ipc-posix-shm* ipc-sysv-shm ipc-sysv-sem)
 
-; Tests talk to servers they start themselves, on this Mac only. What listened before is out of reach.
+; No TCP or UDP at all, not even on this Mac: for macOS, "localhost" is every address of this Mac, so a rule
+; for it would let the local network in, and the tests out to your services. Tests that need it run in a container.
 (allow network* (subpath "@WORK@"))
-(allow network-bind network-inbound (local ip "localhost:*"))
-(allow network-outbound (remote ip "localhost:*"))
-@PORTS@

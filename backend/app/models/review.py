@@ -24,6 +24,6 @@ class Review(Base, TimestampMixin):
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    result: Mapped[str | None] = mapped_column(String(15), nullable=True)  # passed, failed, could_not_run
+    result: Mapped[str | None] = mapped_column(String(15), nullable=True)  # one of reviews.RESULTS
     evidence: Mapped[str | None] = mapped_column(Text, nullable=True)  # private, encrypted
     report: Mapped[str | None] = mapped_column(Text, nullable=True)  # private, encrypted

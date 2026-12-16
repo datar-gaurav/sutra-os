@@ -14,8 +14,15 @@ and a commit, never a path or a command:
                    "read": ["/Users/me/sutra-os/backend/.venv"], "env": {"PYTHONPATH": "."}}}
 
 The repository itself is only read: it is cloned, and compared before and after. A commit's tests can
-do anything, so they run in review.sb, without keys, and with limits on time, memory, processes, disk
-and output. Whatever is left of them at the end is found by its sandbox and ended.
+do anything, so they run without keys and with limits on time, memory, processes, disk and output, in
+one of two ways:
+
+- with an ``image``: in a container without a network or any folder of this Mac. Tests that start
+  servers need this: the container has a loopback of its own that nothing else can reach.
+- otherwise: on the Mac in review.sb, which allows sockets in the copy's folder and no TCP or UDP at
+  all. macOS can't tell this Mac's loopback from its other addresses, so there is nothing in between.
+
+    worker.py --stop    ends every review on this Mac at once, also when Sutra doesn't answer
 
 Only the standard library, so that nothing has to be installed for it.
 """
@@ -45,9 +52,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = Path.home() / "Library" / "Caches" / "sutra-review"
 PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-# Sutra, its database and cache, Powerdial, model servers. Also whatever else listens when the tests start.
-PORTS = {3000, 4317, 5432, 5433, 6379, 8000, 8080, 8100, 11434, 1234}
-SERVICES = {"postgres", "redis"}
+SERVICES = {"postgres": "postgres:16-alpine", "redis": "redis:7-alpine"}  # the images, for tests in a container
+LABEL = "sutra-review"
+DOCKER = os.environ.get("REVIEW_DOCKER_HOST", f"unix://{Path.home()}/.docker/run/docker.sock")
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -69,6 +76,8 @@ class Repo:
     read: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     services: list[str] = field(default_factory=list)
+    image: str = ""  # run in a container of this image, which must be on this Mac already
+    hide: list[str] = field(default_factory=list)  # folders of the image that the tests may not see
     limits: Limits = field(default_factory=Limits)
 
 
@@ -86,8 +95,12 @@ def repositories(file: Path) -> dict[str, Repo]:
         entry = {**entry, "path": Path(entry["path"]).expanduser().resolve(), "limits": Limits(**entry.get("limits", {}))}
         if not entry["test"] or not isinstance(entry["test"], list) or not all(isinstance(x, str) for x in entry["test"]):
             raise ValueError(f"{name}: 'test' must be a list of words")
-        if unknown := set(entry.get("services", [])) - SERVICES:
+        if unknown := set(entry.get("services", [])) - set(SERVICES):
             raise ValueError(f"{name}: unknown service {', '.join(sorted(unknown))}")
+        if entry.get("image") and entry.get("read"):
+            raise ValueError(f"{name}: a container sees no folder of this Mac, so 'read' can't be used with 'image'")
+        if entry.get("hide") and not entry.get("image"):
+            raise ValueError(f"{name}: 'hide' is for an 'image'")
         out[name] = Repo(name=name, **entry)
     return out
 
@@ -146,11 +159,6 @@ def copy(repo: Repo, sha: str, to: Path) -> None:
 # ── The sandbox ──────────────────────────────────────────────────────────────
 
 
-def listening() -> set[int]:
-    out = subprocess.run(["/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"], capture_output=True, text=True).stdout
-    return {int(m.group(1)) for m in re.finditer(r"^n.*:(\d+)$", out, re.M)}
-
-
 def quoted(path: str | Path) -> str:
     text = str(path)
     if re.search(r'["\\\n]', text):
@@ -160,9 +168,8 @@ def quoted(path: str | Path) -> str:
 
 def profile(work: Path, read: list[str]) -> str:
     paths = "\n".join(f'(allow file-read* (subpath "{quoted(Path(p).expanduser().resolve())}"))' for p in read)
-    ports = "\n".join(f'(deny network-outbound (remote ip "localhost:{p}"))' for p in sorted(PORTS | listening()))
     return ((HERE / "review.sb").read_text().replace("@READ@", paths)
-            .replace("@MARK@", quoted(beside(work, ".mark"))).replace("@WORK@", quoted(work)).replace("@PORTS@", ports))
+            .replace("@MARK@", quoted(beside(work, ".mark"))).replace("@WORK@", quoted(work)))
 
 
 _system = ctypes.CDLL("/usr/lib/libSystem.dylib")
@@ -252,6 +259,25 @@ class Outcome:
     left: int = 0  # processes that were still running at the end
 
 
+class Tail:
+    """Reads a process's output as it comes, and keeps the end."""
+
+    def __init__(self, stream):
+        self.size, self._kept, self._stream = 0, bytearray(), stream
+        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._reader.start()
+
+    def _read(self) -> None:
+        while chunk := self._stream.read1(65536):
+            self.size += len(chunk)
+            self._kept.extend(chunk)
+            del self._kept[:-200_000]
+
+    def text(self) -> str:
+        self._reader.join(5)
+        return self._kept.decode(errors="replace")
+
+
 def sealed(
     command: list[str], *, work: Path, cwd: Path, repo: Repo, env: dict[str, str], alive, launchd: bool = False,
 ) -> Outcome:
@@ -284,17 +310,7 @@ def sealed(
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=limit, close_fds=True,
         env={"PATH": PATH, "HOME": str(work / "home"), "TMPDIR": str(work / "tmp"), "LANG": "en_US.UTF-8",
              "CI": "1", "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", **repo.env, **env})
-    tail, size = bytearray(), 0
-
-    def read():
-        nonlocal size
-        while chunk := child.stdout.read1(65536):
-            size += len(chunk)
-            tail.extend(chunk)
-            del tail[:-200_000]
-
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
+    output = Tail(child.stdout)
     stopped = None
     checked_disk = 0.0
     try:
@@ -309,7 +325,7 @@ def sealed(
                 stopped = f"the memory limit of {limits.memory_mb} MB"
             elif len(found) > limits.processes:
                 stopped = f"the limit of {limits.processes} processes"
-            elif size > limits.output_kb * 1024:
+            elif output.size > limits.output_kb * 1024:
                 stopped = f"the output limit of {limits.output_kb} KB"
             elif now - checked_disk > 1:
                 checked_disk = now
@@ -318,11 +334,136 @@ def sealed(
     finally:
         left = end_all(work)
     code = child.wait()
-    reader.join(5)
-    return Outcome(None if stopped else code, tail.decode(errors="replace"), time.monotonic() - started, stopped, left)
+    return Outcome(None if stopped else code, output.text(), time.monotonic() - started, stopped, left)
+
+
+# ── Containers ───────────────────────────────────────────────────────────────
+
+
+def docker(*args: str, check: bool = True, timeout: float = 60) -> str:
+    """Without the user's Docker settings, which can hold proxies and passwords that Docker passes on."""
+    try:
+        done = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                              env=docker_env())
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise CouldNotRun("Docker doesn't answer. Tests in a container need it.") from e
+    if check and done.returncode:
+        raise CouldNotRun(f"Docker: {done.stderr.strip()[-300:]}")
+    return done.stdout.strip()
+
+
+def docker_env() -> dict[str, str]:
+    return {"PATH": PATH, "HOME": "/var/empty", "DOCKER_HOST": DOCKER, "DOCKER_CONFIG": "/var/empty"}
+
+
+def closed(name: str, *, memory_mb: int, processes: int, network: str) -> list[str]:
+    """What every container of a review gets: no network, no rights, nothing of this Mac, and limits."""
+    return ["--name", name, "--label", f"{LABEL}={name}", "--pull", "never", "--network", network, "--read-only",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", str(processes),
+            "--memory", f"{memory_mb}m", "--memory-swap", f"{memory_mb}m", "--cpu-shares", "256",
+            "--ulimit", "core=0", "--log-opt", "max-size=1m",
+            # It ends itself if this worker is gone. The worker is the first to act otherwise.
+            "--entrypoint", "timeout"]
+
+
+def start_services(name: str, repo: Repo, seconds: float) -> tuple[str, dict[str, str]]:
+    """Databases that share one network of nothing but a loopback. Returns that network and the addresses."""
+    network, env = "none", {}
+    for service in sorted(repo.services):
+        its = f"{name}-{service}"
+        options = closed(its, memory_mb=768, processes=200, network=network)
+        if service == "postgres":
+            options += ["--user", "70:70", "--tmpfs", f"/var/lib/postgresql/data:size={repo.limits.disk_mb}m,uid=70,gid=70,mode=700",
+                        "--tmpfs", "/var/run/postgresql:uid=70,gid=70", "--tmpfs", "/tmp:size=16m", "--env", "POSTGRES_USER=review",
+                        "--env", "POSTGRES_DB=review_test", "--env", "POSTGRES_HOST_AUTH_METHOD=trust"]
+            command = ["docker-entrypoint.sh", "postgres", "-c", "listen_addresses=127.0.0.1", "-c", "fsync=off"]
+            address = "postgresql+asyncpg://review@127.0.0.1:5432/review_test"
+            env |= {"SUTRA_TEST_DATABASE_URL": address, "DATABASE_URL": address}
+            # Over TCP: while it sets itself up it only answers on its socket.
+            ready = ["pg_isready", "-q", "-h", "127.0.0.1", "-U", "review", "-d", "review_test"]
+        else:
+            options += ["--user", "999:999", "--tmpfs", "/data:size=64m,mode=1777"]
+            command = ["redis-server", "--bind", "127.0.0.1", "--save", ""]
+            env |= {"REDIS_URL": "redis://127.0.0.1:6379/0"}
+            ready = ["redis-cli", "ping"]
+        docker("run", "--detach", *options, SERVICES[service], "-s", "KILL", str(int(seconds)), *command)
+        network = f"container:{its}" if network == "none" else network
+        for _ in range(100):
+            if docker("exec", its, "sh", "-c", f"{' '.join(ready)} >/dev/null 2>&1 && echo ready", check=False) == "ready":
+                break
+            time.sleep(0.2)
+        else:
+            raise CouldNotRun(f"The {service} for the tests didn't start: {docker('logs', '--tail', '3', its, check=False)[-200:]}")
+    return network, env
+
+
+def contained(repo: Repo, source: Path, name: str, alive) -> Outcome:
+    """Run the tests in a container. The copy goes in through a pipe, so no folder of this Mac is shared."""
+    limits = repo.limits
+    folder = Path(repo.folder)
+    if folder.is_absolute() or ".." in folder.parts:
+        raise CouldNotRun("'folder' must be inside the repository.")
+    if not docker("image", "ls", "--quiet", repo.image):
+        raise CouldNotRun(f"The image {repo.image} isn't on this Mac. A review downloads nothing.")
+    child = archive = None
+    try:
+        alive()
+        network, env = start_services(name, repo, limits.seconds + 120)
+        options = closed(name, memory_mb=limits.memory_mb, processes=limits.processes, network=network)
+        for path in repo.hide:
+            options += ["--tmpfs", f"{path}:size=1m"]
+        for key, value in {"HOME": "/tmp", "TMPDIR": "/tmp", "LANG": "C.UTF-8", "USER": "review", "CI": "1", "NO_COLOR": "1",
+                           "PYTHONDONTWRITEBYTECODE": "1", **env, **repo.env}.items():
+            options += ["--env", f"{key}={value}"]
+        archive = subprocess.Popen(
+            ["/usr/bin/tar", "-c", "--no-xattrs", "--no-mac-metadata", "-f", "-", "."], cwd=source, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env={"PATH": PATH, "COPYFILE_DISABLE": "1"})
+        unpack = 'mkdir /work/source && cd /work/source && tar -xf - && cd -- "$0" && exec "$@" </dev/null'
+        started = time.monotonic()
+        child = subprocess.Popen(
+            ["docker", "run", "--interactive", "--init", *options, "--user", "65534:65534", "--workdir", "/tmp",
+             "--tmpfs", f"/work:exec,size={limits.disk_mb}m,mode=1777", "--tmpfs", f"/tmp:exec,size={limits.disk_mb}m,mode=1777",
+             repo.image, "-s", "KILL", str(int(limits.seconds + 60)), "sh", "-c", unpack, str(folder), *repo.test],
+            stdin=archive.stdout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=docker_env(), start_new_session=True)
+        archive.stdout.close()
+        output = Tail(child.stdout)
+        stopped = None
+        while child.poll() is None and not stopped:
+            time.sleep(0.2)
+            alive()
+            if time.monotonic() - started > limits.seconds:
+                stopped = f"the time limit of {limits.seconds:g} seconds"
+            elif output.size > limits.output_kb * 1024:
+                stopped = f"the output limit of {limits.output_kb} KB"
+        seconds = time.monotonic() - started
+        if not stopped and docker("inspect", "--format", "{{.State.OOMKilled}}", name, check=False) == "true":
+            stopped = f"the memory limit of {limits.memory_mb} MB"
+    finally:
+        end_containers(name)
+        for process in (archive, child):
+            if process and process.poll() is None:
+                process.kill()
+    code = child.wait()
+    if code == 125:  # docker's own: the tests never began
+        raise CouldNotRun(f"Docker: {output.text()[-300:]}")
+    return Outcome(None if stopped else code, output.text(), seconds, stopped)
+
+
+def end_containers(name: str = "") -> None:
+    """The containers of one run, or of all. Raises if one is left, because then something may still run."""
+    for _ in range(3):
+        found = docker("ps", "--all", "--no-trunc", "--filter", f"label={LABEL}", "--format", "{{.Names}}").split()
+        found = [n for n in found if not name or n == name or n.startswith(name + "-")]
+        if not found:
+            return
+        docker("rm", "--force", "--volumes", *found, check=False)
+    raise RuntimeError("containers of a review couldn't be ended")
 
 
 # ── Reading the tests' output ────────────────────────────────────────────────
+
+
+_MOST_NAMES = 100
 
 
 def counted(output: str) -> dict:
@@ -339,28 +480,57 @@ def counted(output: str) -> dict:
         out["passed"] = seen.get("passed", 0)
         out["failed"] = seen.get("failed", 0) + seen.get("error", 0) + seen.get("errors", 0)
         out["names"] = re.findall(r"^(?:FAILED|ERROR) (\S+)", text, re.M)
-    out["names"] = list(dict.fromkeys(n[:300] for n in out["names"]))[:100]
+    out["names"] = list(dict.fromkeys(n[:300] for n in out["names"]))[:_MOST_NAMES]
     return out
 
 
+# What a program says when it hits a limit of the sandbox. The commit may be fine.
+_LIMITS = re.compile(r"No space left on device|ENOSPC|Resource temporarily unavailable|EAGAIN|can't start new thread|"
+                     r"Cannot allocate memory|ENOMEM|JavaScript heap out of memory|MemoryError")
+
+
 def judged(run: Outcome) -> dict:
-    """Passed, failed, or neither. Only from the exit code and the counts."""
+    """Only from the exit code and the counts.
+
+    passed, failed    the tests say so
+    inconclusive      they ran, but that doesn't settle it
+    could_not_run     nothing was tested
+    """
     seen = counted(run.output)
-    reason, result = None, "could_not_run"
+    reason, result = None, "inconclusive"
     if run.stopped_by:
         reason = f"Stopped at {run.stopped_by}."
     elif run.code == 0 and seen["passed"] and not seen["failed"]:
         result = "passed"
     elif run.code and seen["failed"]:
-        result = "failed"
+        if limit := _LIMITS.search(run.output):
+            reason = f"Tests failed, but a limit of the review may be the cause: \"{limit.group()}\"."
+        else:
+            result = "failed"
     elif run.code == 0 and seen["failed"]:
         reason = "The tests ended without an error but reported failures."
-    elif run.code == 0:
-        reason = "No test was counted."
+    elif seen["passed"]:
+        reason = f"The test command ended with code {run.code}, but no failed test was counted."
     else:
-        reason = f"The test command ended with code {run.code} without naming a failed test."
+        result = "could_not_run"
+        reason = "No test was counted." if run.code == 0 else f"The test command ended with code {run.code} before any test was counted."
     return {"result": result, "reason": reason, "exit_code": run.code, "seconds": round(run.seconds, 1),
             "left_running": run.left, **seen, "output": "\n".join(run.output.splitlines()[-200:])[-30_000:]}
+
+
+def repeated(first: dict, again: dict) -> dict:
+    """A failure counts only if it happens twice. What is new in the evidence after the second run."""
+    out = {"repeat": {k: again.get(k) for k in ("result", "reason", "passed", "failed", "names")}}
+    if again["result"] == "passed":
+        return out | {"result": "flaky", "flaky": first["names"], "names": []}
+    if again["result"] != "failed":
+        return out | {"result": "inconclusive", "reason": f"Tests failed, but repeating them didn't settle it. {again['reason']}"}
+    one, two = first["names"], again["names"]
+    if not one or not two or max(len(one), len(two)) >= _MOST_NAMES:  # no names, or not all of them
+        return out
+    both = [n for n in one if n in two]
+    flaky = [n for n in dict.fromkeys(one + two) if n not in both]
+    return out | {"names": both, "flaky": flaky} | ({} if both else {"result": "flaky"})
 
 
 # ── One review ───────────────────────────────────────────────────────────────
@@ -404,12 +574,18 @@ def prepare_postgres(work: Path, repo: Repo, alive) -> None:
         raise CouldNotRun(f"The database for the tests couldn't be made: {made.output[-200:]}")
 
 
+def container_name(work: Path) -> str:
+    return f"{LABEL}-{work.parent.name}-{work.name}".lower()
+
+
 def test(repo: Repo, sha: str, work: Path, alive) -> dict:
     work.mkdir(parents=True)
-    for name in ("home", "tmp"):
-        (work / name).mkdir()
     source = work / "source"
     copy(repo, sha, source)
+    if repo.image:
+        return judged(contained(repo, source, container_name(work), alive))
+    for name in ("home", "tmp"):
+        (work / name).mkdir()
     cwd = (source / repo.folder).resolve()
     if not cwd.is_relative_to(source) or not cwd.is_dir():  # the commit could make it a link
         raise CouldNotRun(f"This commit has no folder '{repo.folder}'.")
@@ -431,6 +607,12 @@ def review(repo: Repo, sha: str, alive=lambda: None, job: str = "") -> dict:
             raise CouldNotRun("A review needs a full commit number.")
         before = checkout_state(repo)
         evidence |= {"tools": versions(repo), **test(repo, sha, folder / "a", alive)}
+        if evidence["result"] == "failed":
+            try:
+                again = test(repo, sha, folder / "again", alive)
+            except CouldNotRun as e:
+                again = {"result": "could_not_run", "reason": str(e), "names": []}
+            evidence |= repeated(evidence, again)
         source = folder / "a" / "source"
         evidence |= {"subject": git("log", "-1", "--format=%s", sha, cwd=source).decode(errors="replace").strip()[:200]}
         parent = git("rev-parse", "--verify", "--quiet", f"{sha}^1", cwd=source, check=False).decode().strip()
@@ -459,6 +641,8 @@ def review(repo: Repo, sha: str, alive=lambda: None, job: str = "") -> dict:
 
 def versions(repo: Repo) -> dict:
     """Of the tools, asked outside the copy, so the commit can't answer."""
+    if repo.image:
+        return {repo.image: docker("image", "inspect", "--format", "{{.Id}}", repo.image, check=False)[7:19] or "missing"}
     out = {"macos": os.uname().release}
     for tool in {"node" if Path(repo.test[0]).name in ("npm", "node", "npx") else repo.test[0]}:
         path = shutil.which(tool, path=PATH)
@@ -474,6 +658,11 @@ def workplace() -> Path:
 
 
 def clean(folder: Path) -> None:
+    if any((folder / run).is_dir() and not beside(folder / run, ".sb").exists() for run in ("a", "again", "b")):
+        try:
+            end_containers(f"{LABEL}-{folder.name}".lower())
+        except CouldNotRun:
+            pass  # without Docker there are no containers
     for work in folder.iterdir():
         if work.is_dir() and beside(work, ".sb").exists():  # written right before the tests start
             end_all(work)
@@ -492,6 +681,11 @@ def clean(folder: Path) -> None:
 
 
 def clean_up_after_a_crash() -> None:
+    """End and remove every review on this Mac."""
+    try:
+        end_containers()
+    except CouldNotRun:
+        pass  # without Docker there are no containers
     for folder in workplace().iterdir():
         if folder.is_dir() and not folder.is_symlink():
             clean(folder.resolve())
@@ -574,6 +768,9 @@ def work_once(sutra: Sutra, repos: dict[str, Repo]) -> bool:
 def main() -> None:
     if sys.platform != "darwin":
         sys.exit("The review worker needs macOS: its sandbox is sandbox-exec.")
+    if sys.argv[1:] == ["--stop"]:
+        clean_up_after_a_crash()
+        return print("Every review on this Mac was ended. The worker goes on; end it too if it should take no more.")
     token = os.environ.pop("REVIEW_WORKER_TOKEN", "")
     if len(token) < 32 or len(sys.argv) != 2:
         sys.exit("Usage: REVIEW_WORKER_TOKEN=<at least 32 characters, as in Sutra's .env> worker.py repos.json")

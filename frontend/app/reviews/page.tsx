@@ -14,6 +14,8 @@ function state(r: Review): [string, string] {
     if (r.state === "tested") return ["Writing the report", GREY];
     if (r.result === "passed") return ["Tests passed", "bg-green-50 text-green-700 border-green-200"];
     if (r.result === "failed") return ["Tests failed", "bg-red-50 text-red-700 border-red-200"];
+    if (r.result === "flaky") return ["Flaky", "bg-amber-50 text-amber-700 border-amber-200"];
+    if (r.result === "inconclusive") return ["Inconclusive", "bg-amber-50 text-amber-700 border-amber-200"];
     return ["Could not run", "bg-amber-50 text-amber-700 border-amber-200"];
 }
 

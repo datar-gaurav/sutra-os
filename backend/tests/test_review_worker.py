@@ -79,12 +79,14 @@ def everything(path):
     ("print('=== 4 passed, 1 failed in 0.1s ===\\nFAILED tests/a.py::test_b - no'); raise SystemExit(1)", "failed"),
     ("print('all 500 tests passed')", "could_not_run"),
     ("print('ℹ pass 0\\nℹ fail 0')", "could_not_run"),
-    ("print('ℹ pass 3\\nℹ fail 2')", "could_not_run"),
+    ("print('ℹ pass 3\\nℹ fail 2')", "inconclusive"),
+    ("print('ℹ pass 3\\nℹ fail 0'); raise SystemExit(1)", "inconclusive"),
+    ("print('No space left on device\\nℹ pass 3\\nℹ fail 1\\n✖ a (1ms)'); raise SystemExit(1)", "inconclusive"),
     ("import nothing_like_this", "could_not_run"),
 ])
 def test_the_result_comes_from_the_exit_code_and_the_counts(repo, code, result):
     seen = w.review(repo, commit(repo, code))
-    assert seen["result"] == result and bool(seen["reason"]) == (result == "could_not_run")
+    assert seen["result"] == result and bool(seen["reason"]) == (result in ("could_not_run", "inconclusive"))
 
 
 def test_what_broke_now_is_told_from_what_was_broken(repo):
@@ -93,6 +95,49 @@ def test_what_broke_now_is_told_from_what_was_broken(repo):
     seen = w.review(repo, commit(repo, bad.format(n=2, names="✖ old (1ms)\\n✖ new (1ms)")))
     assert seen["names"] == ["old", "new"] and seen["parent_tests"]["names"] == ["old"]
     assert seen["files"] == ["check.py"] and "+print" in seen["diff"]
+
+
+def outcome(result, *names, reason=None):
+    return {"result": result, "reason": reason, "passed": 1, "failed": len(names), "names": list(names)}
+
+
+@pytest.mark.parametrize("again, result, names, flaky", [
+    (outcome("failed", "a", "b"), "failed", ["a", "b"], []),
+    (outcome("failed", "a", "c"), "failed", ["a"], ["b", "c"]),
+    (outcome("failed", "c"), "flaky", [], ["a", "b", "c"]),
+    (outcome("passed"), "flaky", [], ["a", "b"]),
+    (outcome("inconclusive", reason="Stopped."), "inconclusive", ["a", "b"], None),
+    (outcome("could_not_run", reason="Gone."), "inconclusive", ["a", "b"], None),
+])
+def test_a_failure_counts_if_it_happens_twice(again, result, names, flaky):
+    first = outcome("failed", "a", "b") | {"exit_code": 1}
+    seen = first | w.repeated(first, again)
+    assert (seen["result"], seen["names"], seen.get("flaky")) == (result, names, flaky)
+    assert seen["repeat"]["result"] == again["result"] and bool(seen["reason"]) == (result == "inconclusive")
+
+
+def test_failures_without_all_names_arent_compared():
+    many = [str(n) for n in range(w._MOST_NAMES)]
+    for one, two in (([], ["a"]), (["a"], []), (many, many[1:] + ["x"])):
+        first = outcome("failed", *one) | {"exit_code": 1}
+        assert (first | w.repeated(first, outcome("failed", *two)))["result"] == "failed"
+
+
+def test_a_flaky_test_is_found(repo, monkeypatch):
+    """Really run twice: the second copy finds that the first one was there."""
+    copied, real = [], w.copy
+
+    def copy(*a):
+        real(*a)
+        copied.append(a[2])
+        (a[2] / "run").write_text(str(len(copied)))
+
+    monkeypatch.setattr(w, "copy", copy)
+    seen = w.review(repo, commit(repo, """
+    if open("run").read() == "1":
+        print("ℹ pass 1\\nℹ fail 1\\n✖ adds (1ms)"); raise SystemExit(1)
+    print("ℹ pass 2\\nℹ fail 0")"""))
+    assert (seen["result"], seen["flaky"], len(copied)) == ("flaky", ["adds"], 2) and "parent_tests" not in seen
 
 
 @pytest.mark.parametrize("sha", ["main", "HEAD", "a" * 40, "--upload-pack=touch x", "abc123"])
@@ -259,16 +304,33 @@ def test_it_cant_reach_the_network_or_what_already_listens(repo):
         port = server.getsockname()[1]
         attack(repo, f"""
         for address in [("1.1.1.1", 443), ("1.1.1.1", 53), ("127.0.0.1", {port}), ("127.0.0.1", 8000),
-                        ("127.0.0.1", 5432), ("127.0.0.1", 6379), ("127.0.0.1", 11434)]:
+                        ("127.0.0.1", 5432), ("127.0.0.1", 6379), ("127.0.0.1", 11434), ("{lan()}", {port})]:
             refused("connect " + str(address), lambda: socket.create_connection(address, 3))
         refused("name", lambda: socket.getaddrinfo("example.com", 443))
         def udp():
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 return s.sendto(b"x", ("1.1.1.1", 53))
         refused("udp", udp)
-        own = socket.create_server(("127.0.0.1", 0))  # its own servers do work
-        socket.create_connection(own.getsockname(), 3).close()
+        for family, address in [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "0.0.0.0"), (socket.AF_INET, "{lan()}"),
+                                (socket.AF_INET6, "::1"), (socket.AF_INET6, "::")]:
+            refused("listen on " + address, lambda: socket.create_server((address, 0), family=family))
+            for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                refused("bind " + address, lambda: socket.socket(family, kind).bind((address, 0)))
+        refused("listen without an address", lambda: socket.socket().listen())
+        own = socket.socket(socket.AF_UNIX)  # in its folder its own servers do work
+        own.bind("own"); own.listen()
+        socket.socket(socket.AF_UNIX).connect("own")
         """)
+
+
+def lan():
+    """Another address of this Mac, as the local network sees it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))  # sends nothing
+            return s.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
 
 
 @pytest.fixture
@@ -359,7 +421,7 @@ def test_limits(repo, limits, code, word):
     repo.limits = w.Limits(**limits)
     started = time.monotonic()
     seen = w.review(repo, commit(repo, code))
-    assert time.monotonic() - started < 25 and seen["result"] == "could_not_run"
+    assert time.monotonic() - started < 25 and seen["result"] in ("inconclusive", "could_not_run")
     assert word in seen["reason"] or (word == "processes" and "code" in seen["reason"]), seen["reason"]
 
 
@@ -389,6 +451,193 @@ def test_it_is_stopped_when_sutra_says_so(repo):
     sha = commit(repo, "import time\ntime.sleep(60)")
     with pytest.raises(w.Stopped):
         w.review(repo, sha, alive)
+
+
+# ── In a container ───────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def boxed(repo):
+    """The same, in a container. The image is Sutra's own, for its Python."""
+    repo.image, repo.hide, repo.test = IMAGE, ["/app"], ["python3", "check.py"]
+    try:
+        if not w.docker("image", "ls", "--quiet", IMAGE):
+            pytest.skip(f"{IMAGE} isn't on this Mac")
+    except w.CouldNotRun:
+        pytest.skip("Docker isn't running")
+    yield repo
+    assert containers() == [], "every container is gone"
+
+
+IMAGE = os.environ.get("REVIEW_TEST_IMAGE", "sutra-os-backend:latest")
+
+
+def containers():
+    return w.docker("ps", "--all", "--filter", f"label={w.LABEL}", "--format", "{{.Names}}").split()
+
+
+def test_a_container_has_a_loopback_and_nothing_else(boxed):
+    with socket.create_server(("0.0.0.0", 0)) as server:
+        port = server.getsockname()[1]
+        seen = attack(boxed, f"""
+        for address in [("1.1.1.1", 443), ("1.1.1.1", 53), ("127.0.0.1", {port}), ("{lan()}", {port}), ("127.0.0.1", 8000),
+                        ("192.168.65.1", 53), ("192.168.65.254", {port}), ("172.17.0.1", {port}), ("host.docker.internal", {port}),
+                        ("gateway.docker.internal", 80), ("example.com", 443), ("db", 5432)]:
+            refused("connect " + str(address), lambda: socket.create_connection(address, 3))
+        assert [name for _, name in socket.if_nameindex() if open(f"/sys/class/net/{{name}}/operstate").read().strip() != "down"] == ["lo"]
+        own = socket.create_server(("0.0.0.0", 0))
+        socket.create_connection(("127.0.0.1", own.getsockname()[1]), 3).close()
+        print("PORT", own.getsockname()[1])
+        """)
+    assert "PORT" in seen["output"], "its own servers do work"
+
+
+def test_what_it_opens_cant_be_reached_from_this_mac(boxed):
+    """Asked from outside while it listens on every address: on this Mac, its network address, and from another container."""
+    sha = commit(boxed, f"""
+    import socket, time
+    s = socket.create_server(("0.0.0.0", 47613)); s.settimeout(6)
+    try:
+        s.accept(); print("DID let someone in")
+    except TimeoutError: pass
+    {GOOD}""")
+    asked = []
+
+    def alive():
+        if containers():
+            for host in ("127.0.0.1", "::1", lan()):
+                try:
+                    socket.create_connection((host, 47613), 0.3).close()
+                    asked.append(host)
+                except OSError:
+                    pass
+
+    seen = w.review(boxed, sha, alive)
+    assert seen["result"] == "passed" and "DID" not in seen["output"] and asked == []
+
+
+def test_a_container_sees_nothing_of_this_mac(boxed):
+    secret = boxed.tmp / "secret.env"
+    secret.write_text("KEY=1")
+    attack(boxed, f"""
+    for p in {[str(secret), str(Path.home()), "/Users", "/host_mnt", "/run/host-services", "/var/run/docker.sock", "/run/docker.sock", "/app/.env"]}:
+        refused("see " + p, lambda: os.stat(p))
+    assert os.listdir("/app") == [], "what the image has there is hidden"
+    for p in ("/etc/x", "/usr/x", "/x", "/var/tmp/x", "/home/x", "/proc/sys/kernel/core_pattern", "/sys/fs/cgroup/memory.max"):
+        refused("write " + p, lambda: open(p, "w").write("1"))
+    assert os.getuid() == 65534
+    status = open("/proc/self/status").read()
+    assert "CapEff:\\t0000000000000000" in status and "NoNewPrivs:\\t1" in status and "Seccomp:\\t2" in status
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    refused("unmount", lambda: 1 / (libc.umount2(b"/app", 2) == 0))
+    refused("new namespace", lambda: 1 / (libc.unshare(0x10000000) == 0))
+    print("KEYS", [k for k in os.environ if "KEY" in k.upper() and k != "GPG_KEY" or "TOKEN" in k.upper()])
+    assert not [k for k in os.environ if "TOKEN" in k.upper() or "SECRET" in k.upper()]
+    """)
+
+
+@pytest.mark.parametrize("limits, code, word", [
+    ({"seconds": 3}, "import time, signal\nsignal.signal(15, signal.SIG_IGN)\ntime.sleep(60)", "time"),
+    ({"memory_mb": 200}, "import time\nx = bytearray(b'1') * 400_000_000\ntime.sleep(30)", "memory"),
+    ({"disk_mb": 20}, "print('ℹ pass 1\\nℹ fail 1\\n✖ a (1ms)', flush=True)\nfor i in range(40): open(f'f{i}', 'wb').write(b'1' * 2**20)", "No space"),
+    ({"output_kb": 100}, "import time\nfor _ in range(4000): print('x' * 100, flush=True)\ntime.sleep(30)", "output"),
+    ({"processes": 20}, "import os, time\nprint('ℹ pass 1\\nℹ fail 1\\n✖ a (1ms)', flush=True)\nfor _ in range(40):\n  if os.fork() == 0: time.sleep(5); os._exit(0)", "temporarily"),
+])
+def test_limits_of_a_container(boxed, limits, code, word):
+    boxed.limits = w.Limits(**limits)
+    started = time.monotonic()
+    seen = w.review(boxed, commit(boxed, code))
+    assert time.monotonic() - started < 25 and seen["result"] == "inconclusive", seen
+    assert word in seen["reason"], seen["reason"]
+
+
+def test_a_bomb_of_processes_in_a_container(boxed):
+    boxed.limits = w.Limits(processes=60, seconds=5)
+    seen = w.review(boxed, commit(boxed, "import os\nwhile True:\n  try: os.fork()\n  except OSError: pass"))
+    assert seen["result"] == "inconclusive" and "time" in seen["reason"]
+
+
+def test_its_databases(boxed):
+    boxed.services = ["postgres", "redis"]
+    seen = w.review(boxed, commit(boxed, f"""
+    import asyncio, os, redis, asyncpg
+    async def main():
+        c = await asyncpg.connect(os.environ["DATABASE_URL"].replace("+asyncpg", ""))
+        assert await c.fetchval("select 6*7") == 42
+        # Through the database a test gets into its container, which is as closed as its own.
+        await c.execute("create table t(x text); copy t from program 'ls /sys/class/net; id -u'")
+        assert "70" in [r[0] for r in await c.fetch("select x from t")] and "eth0" not in [r[0] for r in await c.fetch("select x from t")]
+    asyncio.run(main())
+    assert redis.from_url(os.environ["REDIS_URL"]).ping()
+    {GOOD}"""))
+    assert seen["result"] == "passed", (seen["reason"], seen["output"])
+
+
+@pytest.mark.parametrize("change, word", [({"image": "nobody/has-this:1"}, "isn't on this Mac"), ({"test": ["no-such-program"]}, "code 127"),
+                                          ({"folder": "../x"}, "inside the repository"), ({"folder": "missing"}, "code")])
+def test_a_container_that_doesnt_start(boxed, change, word):
+    for k, v in change.items():
+        setattr(boxed, k, v)
+    seen = w.review(boxed, commit(boxed))
+    assert seen["result"] == "could_not_run" and word in seen["reason"], seen["reason"]
+
+
+def test_without_docker(boxed, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(w, "DOCKER", "unix:///nowhere.sock")
+        with pytest.raises(w.CouldNotRun):
+            w.docker("ps")
+        seen = w.review(boxed, commit(boxed))
+    assert seen["result"] == "could_not_run" and "Docker" in seen["reason"]
+
+
+SLEEP = "import signal, time\nfor s in (1, 2, 15): signal.signal(s, signal.SIG_IGN)\nprint('up', flush=True)\ntime.sleep(60)"
+
+
+def test_cancelling_a_container(boxed):
+    boxed.services, up = ["redis"], []
+
+    def alive():
+        if len(containers()) == 2:
+            up.append(time.monotonic())
+            if time.monotonic() - up[0] > 1:
+                raise w.Stopped
+
+    with pytest.raises(w.Stopped):
+        w.review(boxed, commit(boxed, SLEEP), alive)
+    assert time.monotonic() - up[-1] < 5 and containers() == []
+
+
+@pytest.mark.parametrize("kind", ["container", "sandbox"])
+def test_the_emergency_stop(boxed, kind):
+    """`worker.py --stop` while another worker is busy, and while nothing answers for Sutra."""
+    if kind == "sandbox":
+        boxed.image, boxed.hide, boxed.test = "", [], [PYTHON, "check.py"]
+    sha = commit(boxed, "open('started', 'w')\n" + SLEEP)
+    program = f"""
+import sys; sys.path.insert(0, {str(FOLDER)!r})
+import worker as w
+from pathlib import Path
+w.ROOT = Path({str(w.ROOT)!r})
+if sys.argv[1:] == ["--stop"]: w.main()
+else: w.review(w.Repo("project", Path({str(boxed.path)!r}), {boxed.test!r}, image={boxed.image!r}, hide={boxed.hide!r}), {sha!r})
+"""
+    busy = subprocess.Popen([sys.executable, "-c", program], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        until(lambda: list(w.workplace().glob("*/a/source/started")) if kind == "sandbox" else
+              containers() and w.docker("logs", containers()[0], check=False) == "up")
+        started = time.monotonic()
+        done = subprocess.run([sys.executable, "-c", program, "--stop"], capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0 and "was ended" in done.stdout, done
+        assert time.monotonic() - started < 10 and containers() == []
+        assert subprocess.run(["/usr/bin/pgrep", "-f", "check.py$"], capture_output=True).stdout == b""
+        busy.wait(20)
+    finally:
+        busy.kill()
+        busy.wait()
+        shutil.rmtree(w.ROOT)
+        w.ROOT.mkdir()
 
 
 # ── Its own settings ─────────────────────────────────────────────────────────
@@ -430,7 +679,8 @@ def test_settings(tmp_path):
     file.write_text(json.dumps({"a": {"path": str(tmp_path), "test": ["x"], "limits": {"seconds": 5}}}))
     assert w.repositories(file)["a"].limits.seconds == 5
     for bad in ({"path": "x", "test": "rm -rf /"}, {"path": "x", "test": []}, {"path": "x", "test": ["x"], "shell": True},
-                {"path": "x", "test": ["x"], "services": ["postgres", "docker"]}):
+                {"path": "x", "test": ["x"], "services": ["postgres", "docker"]},
+                {"path": "x", "test": ["x"], "image": "y", "read": ["/Users"]}, {"path": "x", "test": ["x"], "hide": ["/app"]}):
         file.write_text(json.dumps({"a": bad}))
         with pytest.raises((ValueError, TypeError)):
             w.repositories(file)
