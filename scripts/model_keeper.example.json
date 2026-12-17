@@ -9,7 +9,8 @@
       "key_file": "~/models/.api-key",
       "read_ahead": ["~/models/your-model.gguf"],
       "keep_seconds": 120,
-      "memory_gb": 10
+      "memory_gb": 10,
+      "env": {"LLAMA_ARG_CACHE_RAM": "1024", "LLAMA_ARG_CTX_CHECKPOINTS": "8"}
     },
     "ollama": {
       "url": "http://127.0.0.1:11434",
