@@ -3,7 +3,7 @@
 import logging
 import re
 
-from app.core.redact import redact_text
+from app.core.redact import know_settings, redact_text
 from app.middleware.correlation import get_request_id
 
 # Patterns that look like secrets — matched case-insensitively against log messages.
@@ -51,11 +51,20 @@ class SecretRedactionFilter(logging.Filter):
         return True
 
 
+def hide_credentials(logger: logging.Logger) -> None:
+    """For a logger that somebody else set up, such as Celery's."""
+    know_settings()
+    for handler in logger.handlers:
+        if not any(isinstance(f, SecretRedactionFilter) for f in handler.filters):
+            handler.addFilter(SecretRedactionFilter())
+
+
 def configure_logging(debug: bool = False) -> None:
     """
     Replace basicConfig with structured logging that includes request IDs.
     Call this once at application startup.
     """
+    know_settings()
     fmt = "%(asctime)s | %(levelname)-8s | %(name)s | rid=%(request_id)s | %(message)s"
     level = logging.DEBUG if debug else logging.INFO
 

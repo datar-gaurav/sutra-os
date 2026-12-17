@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_current_user
+from app.core.redact import know
 from app.core.vault import encrypt_secret
 from app.db.session import get_db
 from app.models.env_var import EnvVar
@@ -377,6 +378,8 @@ async def upsert_env_vars(
             raise HTTPException(status_code=400, detail=f"Unknown env var key: {key!r}")
 
         is_secret = schema["is_secret"]
+        if is_secret:
+            know(item.value)
         stored_value = encrypt_secret(item.value) if is_secret else item.value
 
         # Upsert
