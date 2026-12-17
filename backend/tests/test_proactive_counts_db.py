@@ -191,3 +191,35 @@ async def test_a_lost_key_neither_stops_the_deletion_nor_mixes_old_and_new(c):
     assert await all_of(c, WeeklyCount) == []
     await counts.collect(NOON)
     assert len(await all_of(c, WeeklyCount)) == 1
+
+
+async def test_what_began_in_a_trial_counts_nowhere(c):
+    from app.core.proactive import metrics, trials
+    from app.models.proactive import Suggestion, Trial
+
+    def suggestion(subject, at):
+        return Suggestion(user_id=rs.USER, rule="gate", subject=subject, facts={}, parts={}, product=1, weighted=1,
+                          product_at=at, answer="useful_now", answered_at=at, created_at=at)
+
+    async with c.db() as db:
+        await db.execute(text("TRUNCATE proactive_trials, suggestions"))
+        db.add_all([suggestion("real", NOON - timedelta(hours=9)), suggestion("test", NOON - timedelta(minutes=30))])
+        await trials.begin(db, "approval test", NOON - timedelta(hours=1))
+        await trials.end(db, NOON - timedelta(minutes=10))
+        await db.commit()
+    for at in (NOON - timedelta(minutes=30), NOON - timedelta(minutes=11), NOON - timedelta(minutes=9)):
+        await title(c, "Prepare the weekly report", at=at)
+    await counts.collect(NOON)
+    assert [r.occurrences for r in await all_of(c, WeeklyCount) if r.pattern == "started_again"] == [1]
+    async with c.db() as db:
+        told = await metrics.report(db, rs.USER, NOON)
+        assert told["suggestions"] == 1 and told["formulas"]["product"]["rated"] == 1
+        assert [t["note"] for t in told["trials"]] == ["approval test"]
+        # A forgotten one ends by itself
+        assert (await trials.begin(db, "x", NOON)).ended_at == NOON + trials.LONGEST
+        await trials.begin(db, "y", NOON + timedelta(hours=1))
+        ends = sorted(t["to"] for t in await trials.listed(db))
+        assert ends[1] == NOON + timedelta(hours=1)
+        await db.execute(text("TRUNCATE proactive_trials, suggestions"))
+        await db.commit()
+    assert Trial.__tablename__ == "proactive_trials"

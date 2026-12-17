@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 
 from app.core.proactive import shadow
 from app.core.proactive.scoring import FORMULAS, THRESHOLDS
+from app.core.proactive.trials import listed, real
 from app.models.proactive import MissedOpportunity, ShadowDay, Signal, SignalSource, Suggestion
 
 ANSWERS = ("useful_now", "useful_later", "known", "not_useful", "never")
@@ -76,10 +77,10 @@ async def activity(db: Any, rows: list[Any], now: datetime) -> list[dict]:
 
 async def report(db: Any, user_id: str, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
-    rows = (await db.execute(select(Suggestion).where(Suggestion.user_id == user_id))).scalars().all()
+    rows = (await db.execute(select(Suggestion).where(Suggestion.user_id == user_id, real(Suggestion.created_at)))).scalars().all()
     days = (await db.execute(select(func.count()).select_from(ShadowDay))).scalar_one()
     told = (await db.execute(select(func.count()).select_from(MissedOpportunity).where(
-        MissedOpportunity.user_id == user_id))).scalar_one()
+        MissedOpportunity.user_id == user_id, real(MissedOpportunity.created_at)))).scalar_one()
     formulas = {f: of_formula(f, rows) for f in FORMULAS}
     # Turning it on isn't possible yet. This only says whether the evidence would allow it.
     enough = {f: days >= DAYS and m["rated"] >= AT_LEAST and m["useful"] / m["rated"] >= SHARE for f, m in formulas.items()}
@@ -93,4 +94,5 @@ async def report(db: Any, user_id: str, now: datetime | None = None) -> dict:
         "days": days, "suggestions": len(rows), "unrated": sum(not r.answer for r in rows), "reported_missed": told,
         "formulas": formulas, "rules": by_rule, "sources": await health(db, user_id, now), "activity": await activity(db, rows, now),
         "goal": {"days": DAYS, "usefulness": SHARE, "rated": AT_LEAST}, "goal_met": enough,
+        "trials": await listed(db),
     }

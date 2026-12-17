@@ -21,6 +21,7 @@ from app.core import automations
 from app.core.proactive import sources
 from app.core.proactive.rules import RULES
 from app.core.proactive.scoring import FORMULAS, THRESHOLDS, feedback, scores
+from app.core.proactive.trials import real
 from app.db.session import async_session_factory
 from app.models.proactive import MissedOpportunity, ShadowDay, Signal, Suggestion
 
@@ -85,7 +86,7 @@ async def _close_and_open(db: Any, user_id: str, now: datetime) -> None:
         return
     answers: dict[str, list[str]] = {}
     for rule, answer in (await db.execute(select(Suggestion.rule, Suggestion.answer).where(
-            Suggestion.user_id == user_id, Suggestion.answer.is_not(None)))).all():
+            Suggestion.user_id == user_id, Suggestion.answer.is_not(None), real(Suggestion.created_at)))).all():
         answers.setdefault(rule, []).append(answer)
     never = set((await db.execute(select(Suggestion.subject).where(
         Suggestion.user_id == user_id, Suggestion.answer == "never"))).scalars())
@@ -123,6 +124,7 @@ async def _decide(db: Any, user_id: str, formula: str, now: datetime) -> None:
     score, at, held = (getattr(Suggestion, formula + end) for end in ("", "_at", "_held"))
     waiting = (await db.execute(select(Suggestion).where(
         Suggestion.user_id == user_id, Suggestion.closed_at.is_(None), Suggestion.answer.is_(None), at.is_(None),
+        real(Suggestion.created_at),  # one from a trial takes no place from a real one
     ).order_by(score.desc(), Suggestion.created_at, Suggestion.id))).scalars().all()
     if not waiting:
         return
