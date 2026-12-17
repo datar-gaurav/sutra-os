@@ -19,9 +19,10 @@ from app.core.turn_run import UnsafeToRetry
 
 _CLIENTS = {"openai", "anthropic", "groq", "ollama", "google", "httpx", "httpcore",
             "langchain_openai", "langchain_anthropic", "langchain_groq", "langchain_ollama", "langchain_google_genai"}
-_BUSY = {402, 408, 429, 502, 503, 504, 529}
+_BUSY = {402, 408, 429, 500, 502, 503, 504, 529}
 _GONE_CODES = {"model_not_found", "model_decommissioned", "insufficient_quota", "billing_hard_limit_reached",
-               "rate_limit_exceeded", "resource_exhausted", "overloaded_error", "rate_limit_error"}
+               "rate_limit_exceeded", "resource_exhausted", "overloaded_error", "rate_limit_error",
+               "tool_use_failed"}  # the last: the model wrote a call that its provider refused
 _LARGE_CODES = {"context_length_exceeded", "exceed_context_size_error", "request_too_large"}
 # Wordings of providers that send no usable code. Whole phrases, never bare numbers.
 _GONE_TEXT = re.compile(
@@ -95,7 +96,9 @@ def is_retriable(error: BaseException) -> bool:
         return True
     for e in _model_error(error):
         status = status_of(e)
-        if status in _BUSY or status == 404 or _codes(e) & _GONE_CODES:
+        if status == 500 and is_too_large(error):
+            return False  # shortened instead
+        if status in _BUSY or status in (404, 410) or _codes(e) & _GONE_CODES:
             return True
         if isinstance(e, httpx.TransportError) or type(e).__name__ in ("APIConnectionError", "APITimeoutError"):
             return True

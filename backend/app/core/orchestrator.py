@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Collection
 from datetime import datetime, timezone
 from typing import Any
 
@@ -15,6 +16,8 @@ from app.core.redact import redact_text
 from app.core.execution_profile import (
     agent_is_private,
     capability_granted,
+    is_private,
+    model_is_local,
     profile_scope,
     require_local_model,
     tools_limited,
@@ -217,6 +220,16 @@ def can_switch(purpose_id: str | None, info: dict, failed: dict[tuple[str, str],
     return bool(purpose_id) or bool(alternatives(info, failed))
 
 
+async def others_can_answer(purpose_id: str, chosen: tuple[str, str], failed: Collection[tuple[str, str]], db: AsyncSession) -> bool:
+    """Whether a later choice of this purpose is left, so that nobody needs to wait for this one."""
+    from app.models.llm_purpose import LLMPurpose
+
+    purpose = await db.get(LLMPurpose, purpose_id)
+    slots = [(s["provider"], s["model"]) for s in purpose.get_slots()] if purpose else []
+    left = slots[slots.index(chosen) + 1:] if chosen in slots else []
+    return may_switch() and any(s not in failed and (not is_private() or model_is_local(*s)) for s in left)
+
+
 class Orchestrator:
     """Main orchestration engine that routes messages to agents and manages delegation."""
 
@@ -306,6 +319,7 @@ class Orchestrator:
                 temperature=info.get("temperature", 0.7),
                 max_tokens=info.get("max_tokens", 4096),
                 streaming=True,
+                patient=not await others_can_answer(purpose_id, (provider, model), exclude or (), db),
             )
             executor = build_executor_for_turn(
                 shell,
