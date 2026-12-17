@@ -13,7 +13,7 @@ READ_ONLY = frozenset({
     "read_file", "list_directory", "search_files", "get_system_info", "list_processes", "get_clipboard",
     "search_memory", "search_knowledge_base", "read_skill_file", "list_playbooks", "load_playbook",
     "list_tasks", "get_task", "get_my_goals", "list_agent_templates", "list_workflows", "get_workflow_details",
-    "list_my_triggers", "fleet_list_jobs", "evolve_get_platform_stats", "evolve_get_error_patterns",
+    "list_my_triggers", "fleet_list_jobs", "open_tools", "evolve_get_platform_stats", "evolve_get_error_patterns",
     "evolve_get_system_errors", "notion_search", "notion_get_page", "notion_query_database",
     "linear_list_issues", "jira_search_issues", "slack_list_channels", "gitlab_list_issues",
     "github_list_issues", "github_get_file", "github_search_code", "gdrive_search_files", "gdrive_read_file",

@@ -238,7 +238,10 @@ class Orchestrator:
             )
             messages = trim_messages_to_fit(messages, max_input_tokens)
             est = estimate_messages_tokens(messages)
-        return messages, est
+        from app.agents.factory import AgentShell, standing_tokens
+
+        shell = agent_manager.get_shell(agent_id)
+        return messages, est + (standing_tokens(shell) if isinstance(shell, AgentShell) else 0)
 
     async def _resolve_executor_for_request(
         self,
@@ -309,6 +312,7 @@ class Orchestrator:
                 loaded_skills=loaded_skills,
                 llm_override=llm,
                 provider_override=provider,
+                model_override=model,
                 checkpointer=checkpointer,
                 tool_hook=tool_hook,
             )
@@ -333,6 +337,7 @@ class Orchestrator:
             )
         executor = build_executor_for_turn(
             shell, loaded_skills=loaded_skills, llm_override=llm, provider_override=provider if llm else None,
+            model_override=model if llm else None,
             checkpointer=checkpointer, tool_hook=tool_hook,
         )
         return executor, provider, model, None

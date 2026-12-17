@@ -483,7 +483,7 @@ async def _summarize_with_figure_safety(memories: list[Memory]) -> str | None:
             f"{content_list}"
         )
 
-        provider, model = background_model("groq", "llama-3.1-8b-instant")
+        provider, model = background_model("groq", "openai/gpt-oss-20b")
         llm = llm_registry.get_chat_model(provider=provider, model=model)
         response = await llm.ainvoke([HumanMessage(content=prompt)])
         return response.content.strip() if hasattr(response, "content") else str(response)
@@ -508,7 +508,7 @@ async def _summarize_conversation(content: str, title: str | None) -> str | None
             f"{content[:3000]}"
         )
 
-        provider, model = background_model("groq", "llama-3.1-8b-instant")
+        provider, model = background_model("groq", "openai/gpt-oss-20b")
         llm = llm_registry.get_chat_model(provider=provider, model=model)
         response = await llm.ainvoke([HumanMessage(content=prompt)])
         return response.content.strip() if hasattr(response, "content") else str(response)

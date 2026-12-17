@@ -570,7 +570,7 @@ class MemoryService:
                 f"{content_list}"
             )
 
-            provider, model = background_model("groq", "llama-3.1-8b-instant")
+            provider, model = background_model("groq", "openai/gpt-oss-20b")
             llm = llm_registry.get_chat_model(provider=provider, model=model)
             response = await llm.ainvoke([HumanMessage(content=prompt)])
             return response.content.strip() if hasattr(response, "content") else str(response)

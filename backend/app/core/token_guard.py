@@ -38,9 +38,9 @@ MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     "google/gemini-2.0-flash": 1_048_576,
     "google/gemini-1.5-flash": 1_048_576,
     # Groq
-    "groq/llama-3.1-8b-instant": 131_072,
-    "groq/llama-3.1-70b-versatile": 131_072,
-    "groq/mixtral-8x7b-32768": 32_768,
+    "groq/qwen/qwen3.8-27b": 131_072,
+    "groq/openai/gpt-oss-120b": 131_072,
+    "groq/openai/gpt-oss-20b": 131_072,
     # Perplexity
     "perplexity/llama-3.1-sonar-large-128k-online": 127_072,
 }

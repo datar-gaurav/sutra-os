@@ -189,7 +189,7 @@ async def _llm_summarize(messages: list[Message]) -> str:
         # Use a fast/cheap model for summarization
         from app.core.system_settings import sys_settings
         provider = sys_settings.get("summary_llm_provider") or "groq"
-        model = sys_settings.get("summary_llm_model") or "llama-3.1-8b-instant"
+        model = sys_settings.get("summary_llm_model") or "openai/gpt-oss-20b"
         llm = llm_registry.get_chat_model(provider=provider, model=model)
         response = await llm.ainvoke(prompt)
         return response.content if hasattr(response, "content") else str(response)

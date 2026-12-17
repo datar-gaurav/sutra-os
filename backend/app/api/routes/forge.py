@@ -33,7 +33,7 @@ class ForgeCreateRequest(BaseModel):
     repo_url: str
     description: str
     llm_provider: str = "groq"
-    llm_model: str = "qwen/qwen3-32b"
+    llm_model: str = "qwen/qwen3.8-27b"
     auto_approve_plan: bool = False
 
 

@@ -69,6 +69,11 @@ def _get_limits(provider: str, model: str) -> dict | None:
     return _rate_limit_cache.get(f"{provider}:{model}")
 
 
+def tokens_per_minute(provider: str, model: str) -> int | None:
+    """The limit for one minute, if one is known. No single request can be larger."""
+    return (_get_limits(provider, model) or {}).get("tpm")
+
+
 async def check_capacity(
     provider: str, model: str, estimated_tokens: int = 0, db=None
 ) -> tuple[bool, str]:

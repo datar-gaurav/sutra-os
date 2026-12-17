@@ -12,11 +12,13 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
+from typing import TypeVar
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.execution_profile import agent_is_private, agents_are_private, capability_granted, profile_scope
+from app.core.execution_profile import agent_is_private, agents_are_private, capability_granted, is_private, profile_scope
 from app.core.job_runner import enqueue, register
 from app.core.local_embeddings import local_embedder
 from app.core.thinking import MEMORY_EXTRACTION, request_kind
@@ -27,6 +29,7 @@ from app.models.memory import Memory, MemoryTier, MemoryType
 from app.models.memory_embedding import MemoryEmbedding
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 MIN_REPLY_CHARS = 80  # shorter replies rarely hold anything worth keeping
 _USER_CHARS, _REPLY_CHARS = 500, 1000
@@ -130,15 +133,47 @@ async def after_turn(
     return False
 
 
-async def _agent_model(db: AsyncSession, agent: Agent) -> tuple[str, str]:
-    """The model the agent itself would use. Returns the connection before inference."""
-    if not agent.purpose_id:
-        return agent.llm_provider, agent.llm_model
-    from app.core.smart_router import resolve_model
+async def _agent_model(db: AsyncSession, agent: Agent, tried: set[tuple[str, str]]) -> tuple[str, str] | None:
+    """The next model to write memories with, or None. Returns the connection before inference.
 
-    choice = await resolve_model(agent.purpose_id, 1500, db)
-    await db.commit()
-    return choice
+    A private agent uses its own, on this machine. For the others the purpose set for memories
+    comes first, so that what the agent chats with being gone or full costs no memories.
+    """
+    from app.core.smart_router import SmartRouterError, resolve_model
+    from app.core.system_settings import sys_settings
+
+    own = "" if agent_is_private(agent) else str(sys_settings.get("memory_purpose") or "")
+    for purpose_id in filter(None, (own, agent.purpose_id)):
+        try:
+            choice = await resolve_model(purpose_id, 1500, db, exclude=tried)
+        except SmartRouterError:
+            continue
+        await db.commit()
+        return choice
+    choice = (agent.llm_provider, agent.llm_model)
+    return None if agent.purpose_id or choice in tried else choice
+
+
+async def _with_a_model(db: AsyncSession, agent: Agent, work: Callable[[str, str], Awaitable[T]]) -> T:
+    """Do it with the first model that answers."""
+    from app.core.model_choice import may_switch
+    from app.core.usage_tracker import record_usage
+
+    tried: set[tuple[str, str]] = set()
+    problem: Exception = RuntimeError("no model has room for this now")
+    while choice := await _agent_model(db, agent, tried):
+        tried.add(choice)
+        try:
+            result = await work(*choice)
+        except Exception as e:
+            problem = e
+            logger.info("Memories: %s/%s didn't answer (%s)", *choice, type(e).__name__)
+            if not may_switch():
+                break
+        else:
+            await record_usage(*choice, 1500)
+            return result
+    raise problem
 
 
 async def _already_known(db: AsyncSession, agent_id: str, content: str) -> bool:
@@ -179,7 +214,7 @@ def parse_facts(raw: str, limit: int) -> list[str]:
     return [f.strip() for f in facts if isinstance(f, str) and len(f.strip()) > 15][:limit]
 
 
-@register("memory_extract", idle_setting="background_idle_seconds", batch=_MAX_BATCH)
+@register("memory_extract", idle_setting="background_idle_seconds", batch=_MAX_BATCH, attempts=14)
 async def extract_memories(jobs: list[BackgroundJob], db: AsyncSession) -> None:
     """Extract facts from one conversation's queued turns in a single request."""
     from langchain_core.messages import HumanMessage
@@ -204,12 +239,15 @@ async def extract_memories(jobs: list[BackgroundJob], db: AsyncSession) -> None:
             "Output ONLY a JSON array of strings. If nothing important, return [].\n"
             'Example: ["User prefers concise answers", "Project deadline is April 2025"]'
         )
-        provider, model = await _agent_model(db, agent)
-        llm = llm_registry.get_chat_model(
-            provider=provider, model=model, temperature=0.1, max_tokens=400
-        )
-        with request_kind(MEMORY_EXTRACTION):
-            response = await llm.ainvoke([HumanMessage(content=prompt)])
+
+        async def _ask(provider: str, model: str):
+            # Room for a model that thinks before it answers.
+            llm = llm_registry.get_chat_model(
+                provider=provider, model=model, temperature=0.1, max_tokens=400 if is_private() else 1200)
+            with request_kind(MEMORY_EXTRACTION):
+                return await llm.ainvoke([HumanMessage(content=prompt)])
+
+        response = await _with_a_model(db, agent, _ask)
         try:
             facts = parse_facts(str(response.content), limit)
         except ValueError as e:
@@ -238,12 +276,15 @@ async def extract_decisions(jobs: list[BackgroundJob], db: AsyncSession) -> None
         return
     await db.commit()
     with profile_scope(agent_is_private(agent), _caps(agent)):
-        provider, model = await _agent_model(db, agent)
-        await _as_extraction(auto_extract_decisions)(
-            db=db, project_id=p["project_id"], agent_id=agent.id, user_message=p["user"],
-            assistant_response=p["assistant"], llm_provider=provider,
-            llm_model=model, conversation_id=p["conversation_id"],
-        )
+
+        async def _ask(provider: str, model: str) -> None:
+            await _as_extraction(auto_extract_decisions)(
+                db=db, project_id=p["project_id"], agent_id=agent.id, user_message=p["user"],
+                assistant_response=p["assistant"], llm_provider=provider,
+                llm_model=model, conversation_id=p["conversation_id"],
+            )
+
+        await _with_a_model(db, agent, _ask)
 
 
 @register("embed_memories", idle_setting="embedding_idle_seconds", uses_llm=False)

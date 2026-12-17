@@ -185,6 +185,11 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "type": "str", "group": "Memory", "label": "Memory Extraction",
         "description": "'deferred' (when idle), 'immediate' (after every reply) or 'off'",
     },
+    "memory_purpose": {
+        "type": "str", "group": "Memory", "label": "Models That Write Memories",
+        "description": "Purpose ID. Empty: the agent's own models. Private agents always use their own",
+        "default": "",
+    },
     "background_idle_seconds": {
         "type": "int", "group": "Memory", "label": "Idle Time Before Background Work (s)",
         "description": "Quiet time before memory extraction uses the model",

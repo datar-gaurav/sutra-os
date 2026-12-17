@@ -244,7 +244,7 @@ If no suggestions, output an empty array [].
 Be specific and actionable. Focus on real issues found in the data."""
 
     try:
-        llm = llm_registry.get_chat_model(provider="groq", model="qwen/qwen3-32b", temperature=0.3)
+        llm = llm_registry.get_chat_model(provider="groq", model="qwen/qwen3.8-27b", temperature=0.3)
         response = await llm.ainvoke(prompt)
         content = response.content if hasattr(response, "content") else str(response)
 
@@ -341,7 +341,7 @@ async def execute_evolve_action(suggestion_id: str) -> None:
                     description=suggestion.description,
                     repo_url=config.get("repo_url", ""),
                     llm_provider=config.get("llm_provider", "groq"),
-                    llm_model=config.get("llm_model", "qwen/qwen3-32b"),
+                    llm_model=config.get("llm_model", "qwen/qwen3.8-27b"),
                 )
                 db.add(forge)
                 await db.flush()
