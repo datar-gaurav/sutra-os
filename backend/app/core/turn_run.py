@@ -9,6 +9,7 @@ know whether it took effect, so the turn stops instead.
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
@@ -17,6 +18,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.core import action_policy, gate_stats
 from app.core.chat_models import EmptyCompletionError
 from app.core.execution_profile import PrivacyViolation, outside_limit
+from app.core.outside import turn_messages
 from app.core.read_only_tools import is_read_only
 
 
@@ -69,9 +71,11 @@ def count(request: Any, action: action_policy.Action, outcome: str) -> None:
         gate_stats.count(action.tool, action.kind, outcome)
 
 
-def inside_tool():
+@contextmanager
+def inside_tool(request: Any):
     """What a tool sets off (another agent, a workflow) wasn't typed by a person."""
-    return action_policy.origin_scope(action_policy.AUTONOMOUS)
+    with action_policy.origin_scope(action_policy.AUTONOMOUS), turn_messages(getattr(request, "state", None)):
+        yield
 
 
 class TurnRun:
@@ -99,7 +103,7 @@ class TurnRun:
             action_policy.note_audit(action)
         self.acted = self.acted or request.tool is not None and not is_read_only(name)
         try:
-            with inside_tool():
+            with inside_tool(request):
                 return await execute(request)
         except NotStarted as e:
             return not_run(request.tool_call, str(e))

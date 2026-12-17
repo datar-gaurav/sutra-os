@@ -28,7 +28,7 @@ _LARGE_CODES = {"context_length_exceeded", "exceed_context_size_error", "request
 _GONE_TEXT = re.compile(
     r"rate[ _]limit|\bquota\b|resource_exhausted|too many requests|model[ _]not[ _]found|model_decommissioned"
     r"|\bmodel\b.*(deprecated|does not exist|not available)|\bbilling\b|credit balance|\boverloaded\b|timed out"
-    r"|connection error|\bat capacity\b|over capacity")
+    r"|api key not valid|connection error|\bat capacity\b|over capacity")
 _LARGE_TEXT = re.compile(r"too large|context_length|context length|context size|maximum context|prompt is too long")
 
 
@@ -98,7 +98,9 @@ def is_retriable(error: BaseException) -> bool:
         status = status_of(e)
         if status == 500 and is_too_large(error):
             return False  # shortened instead
-        if status in _BUSY or status in (404, 410) or _codes(e) & _GONE_CODES:
+        # 401: this provider's key is no longer valid; another provider has another key. Not 403, which can be a
+        # provider's refusal of the question itself.
+        if status in _BUSY or status in (401, 404, 410) or _codes(e) & _GONE_CODES:
             return True
         if isinstance(e, httpx.TransportError) or type(e).__name__ in ("APIConnectionError", "APITimeoutError"):
             return True

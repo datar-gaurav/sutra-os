@@ -184,7 +184,7 @@ class DurableTurn(TurnRun):
         self.acting += not read_only
         try:
             current_call.set((self.lease.run_id, key))
-            with inside_tool():
+            with inside_tool(request):
                 result = await execute(request)
         except NotStarted as e:
             result = not_run(call, str(e))

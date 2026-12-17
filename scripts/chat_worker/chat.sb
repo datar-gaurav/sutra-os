@@ -1,0 +1,20 @@
+(version 1)
+; What a chat with Claude or Codex may do on this Mac: think and answer. worker.py fills in @...@.
+; It starts no other program, writes only its sign-in and state, and can't read your files or reach other
+; programs on this Mac. This holds whatever the model, a prompt or the CLI's own settings say.
+(allow default)
+
+(deny process-exec*)
+(allow process-exec* @PROGRAMS@)
+
+(deny file-write*)
+(deny file-read* (subpath "@HOME@") (subpath "/Volumes") (subpath "/Users/Shared"))
+(allow file-read-metadata)
+(allow file-read* (literal "@HOME@") @PROGRAMS@ @READ@)
+(allow file-read* file-write* (subpath "@WORK@") (subpath "/dev") @STATE@)
+; Earlier conversations, rules and memories in those folders.
+(deny file-read* @NEVER@)
+
+(deny appleevent-send)
+(deny network-bind network-inbound)
+(deny network-outbound (remote ip "localhost:*"))

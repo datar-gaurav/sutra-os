@@ -431,7 +431,7 @@ def test_model_errors_are_told_apart_by_status_and_code(library):
     assert kinds(429) == (False, True, True)
     assert kinds(503) == kinds(404) == kinds(529) == (False, True, False)
     assert kinds(400, "Your credit balance is too low") == (False, True, False)
-    for status in (400, 401, 422):  # numbers inside other text mean nothing
+    for status in (400, 403, 422):  # numbers inside other text mean nothing
         assert kinds(status, "bad argument 'mcp_0bd413a4_x', id 4290, field 503") == (False, False, False)
 
 

@@ -126,6 +126,7 @@ def worker(tmp_path, monkeypatch):
     mod._calls = lambda: [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
     mod._codex_calls = lambda: (
         [json.loads(x) for x in codex_log.read_text().splitlines()] if codex_log.exists() else [])
+    monkeypatch.setattr(settings, "cli_agents_mode", "agent")
     monkeypatch.setattr(settings, "fleet_worker_url", mod._url)
     monkeypatch.setattr(settings, "fleet_worker_token", TOKEN)
     monkeypatch.setattr(settings, "claude_code_permission_mode", "acceptEdits")
@@ -245,6 +246,7 @@ async def test_not_logged_in_is_explained(worker):
 
 
 async def test_worker_offline_is_retriable(monkeypatch):
+    monkeypatch.setattr(settings, "cli_agents_mode", "agent")
     monkeypatch.setattr(settings, "fleet_worker_url", "http://127.0.0.1:9")
     monkeypatch.setattr(settings, "fleet_worker_token", TOKEN)
     ex = ClaudeCodeExecutor(agent_id="agent-5", model="sonnet")

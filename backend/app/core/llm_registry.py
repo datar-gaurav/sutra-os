@@ -245,6 +245,7 @@ class LLMRegistry:
                 model=model,
                 api_key=api_key,
                 base_url="https://openrouter.ai/api/v1",
+                stream_usage=True,  # or its tokens escape the daily limit
                 temperature=temperature,
                 max_tokens=max_tokens,
                 streaming=streaming,
@@ -285,6 +286,7 @@ class LLMRegistry:
                 model=model,
                 api_key=api_key,
                 base_url="https://integrate.api.nvidia.com/v1",
+                stream_usage=True,  # or its tokens escape the daily limit
                 temperature=temperature,
                 max_tokens=max_tokens,
                 streaming=streaming,

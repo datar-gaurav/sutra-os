@@ -3,6 +3,7 @@
 import logging
 from langchain_core.tools import tool
 
+from app.core import outside
 from app.core.execution_profile import refuses_private_agent
 from app.core.model_choice import switch_note
 from app.core.tracing import set_attrs, span
@@ -101,6 +102,8 @@ async def ask_agent_async(agent_name: str, message: str) -> str:
         
     if refuses_private_agent(config):
         return _PRIVATE
+    if why := await outside.refusal(config, message):
+        return why
 
     # 2. Route the message to the target agent
     with span(
@@ -176,6 +179,8 @@ async def discuss_with_agent_async(
 
     if refuses_private_agent(config):
         return _PRIVATE
+    if why := await outside.refusal(config, f"{initial_message}\n{goal}"):
+        return why
 
     transcript: list[str] = []
     # The target agent's conversation history for context continuity

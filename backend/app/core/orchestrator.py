@@ -25,7 +25,7 @@ from app.core.execution_profile import (
 )
 from app.core.priority import Turn, priority_gate
 from app.core.agent_manager import agent_manager
-from app.core.callbacks import UsageCallbackHandler
+from app.core.callbacks import UsageCallbackHandler, spent
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
 from app.core.prompt_cache import prompt_cache
 from app.core.local_models import STARTING, must_start
@@ -301,9 +301,9 @@ class Orchestrator:
             except Exception as e:
                 raise RuntimeError(f"Smart routing failed: {e}") from e
 
-            from app.core.cli_agent_executor import CLI_PROVIDERS, build_cli_executor
+            from app.core.cli_agent_executor import CLI_PROVIDERS, build_cli_executor, chat_only
 
-            if provider in CLI_PROVIDERS and tools_limited():
+            if provider in CLI_PROVIDERS and tools_limited() and not chat_only():
                 raise RuntimeError("This turn may only use listed tools, which a command-line agent can't promise.")
             if provider in CLI_PROVIDERS:
                 # Subscription-backed agent: the whole turn runs in the Claude
@@ -477,6 +477,7 @@ class Orchestrator:
         purpose_id = purpose_override_id or info.get("purpose_id")
         wanted = await first_choice(info, purpose_id, db)
         excluded_models: dict[tuple[str, str], str] = {}  # and why each gave up
+        counted: list[UsageCallbackHandler] = []  # one for each attempt
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
         run = turn or TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
@@ -516,6 +517,7 @@ class Orchestrator:
                 logger.warning("Agent %s: %s", agent_id, note)
 
             cb = UsageCallbackHandler()
+            counted.append(cb)
             config = run.config(callbacks=[cb], recursion_limit=self._get_recursion_limit(agent_id))
 
             # Check prompt cache for non-streaming requests
@@ -595,8 +597,7 @@ class Orchestrator:
                     await self._save_trace(
                         db, agent_id=agent_id, input_message=message,
                         output_message=ai_content, latency_ms=latency_ms,
-                        total_tokens=cb.tokens_used or None,
-                        input_tokens=estimated_input_tokens,
+                        **spent(counted, estimated_input_tokens),
                     )
 
                 # Cache the response (if appropriate)
@@ -626,6 +627,7 @@ class Orchestrator:
                         db, agent_id=agent_id, input_message=message,
                         latency_ms=latency_ms, had_error=True,
                         error_message=f"Service temporarily unavailable: {e}",
+                        **spent(counted, estimated_input_tokens),
                     )
                 return {
                     "output": "I'm temporarily unable to respond — the AI service is experiencing issues. "
@@ -659,7 +661,7 @@ class Orchestrator:
                         await self._save_trace(
                             db, agent_id=agent_id, input_message=message, output_message=output,
                             latency_ms=int((time.monotonic() - start_ms) * 1000),
-                            input_tokens=estimated_input_tokens,
+                            **spent(counted, estimated_input_tokens),
                         )
                     watchdog.heartbeat(agent_id)
                     return {"output": output, "intermediate_steps": [], "model": used}
@@ -680,6 +682,7 @@ class Orchestrator:
                     try:
                         trimmed = emergency_trim(messages)
                         cb2 = UsageCallbackHandler()
+                        counted.append(cb2)
                         result = await executor.ainvoke(
                             {"messages": trimmed}, config=run.start_over(callbacks=[cb2])
                         )
@@ -692,8 +695,7 @@ class Orchestrator:
                             await self._save_trace(
                                 db, agent_id=agent_id, input_message=message,
                                 output_message=ai_content, latency_ms=latency_ms,
-                                total_tokens=cb2.tokens_used or None,
-                                input_tokens=estimate_messages_tokens(trimmed),
+                                **spent(counted, estimated_input_tokens),
                             )
                         watchdog.heartbeat(agent_id)
                         return {"output": ai_content, "intermediate_steps": [], "model": used}
@@ -705,6 +707,7 @@ class Orchestrator:
                                 db, agent_id=agent_id, input_message=message,
                                 latency_ms=latency_ms, had_error=True,
                                 error_message=f"Payload too large even after trimming: {retry_err}",
+                                **spent(counted, estimated_input_tokens),
                             )
                         return {"output": f"Error: message too large for model context window", "error": True}
 
@@ -715,6 +718,7 @@ class Orchestrator:
                         await self._save_trace(
                             db, agent_id=agent_id, input_message=message,
                             latency_ms=latency_ms, had_error=True, error_message=str(e),
+                            **spent(counted, estimated_input_tokens),
                         )
                 return {"output": f"Error: {failure_text(e, tools_done)}", "error": True}
 
@@ -817,6 +821,7 @@ class Orchestrator:
         purpose_id = purpose_override_id or info.get("purpose_id")
         wanted = await first_choice(info, purpose_id, db)
         excluded_models: dict[tuple[str, str], str] = {}  # and why each gave up
+        counted: list[UsageCallbackHandler] = []  # one for each attempt
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
         tool_calls: list[dict] = []
@@ -857,6 +862,7 @@ class Orchestrator:
                 yield {"type": "status", "content": STARTING}
 
             cb = UsageCallbackHandler()
+            counted.append(cb)
             config = run.config(callbacks=[cb], recursion_limit=self._get_recursion_limit(agent_id))
 
             start_ms = time.monotonic()
@@ -941,8 +947,8 @@ class Orchestrator:
                     await self._save_trace(
                         db, agent_id=agent_id, input_message=message,
                         output_message=full_output, tool_calls=tool_calls,
-                        latency_ms=latency_ms, total_tokens=cb.tokens_used or None,
-                        input_tokens=estimated_input_tokens,
+                        latency_ms=latency_ms,
+                        **spent(counted, estimated_input_tokens),
                     )
                 # MLflow trace: final response payload + summary attrs
                 log_text("agent_response.txt", full_output)
@@ -983,6 +989,7 @@ class Orchestrator:
                         db, agent_id=agent_id, input_message=message,
                         latency_ms=latency_ms, had_error=True,
                         error_message=f"Service temporarily unavailable: {e}",
+                        **spent(counted, estimated_input_tokens),
                     )
                 yield {
                     "type": "error",
@@ -1007,7 +1014,7 @@ class Orchestrator:
                             db, agent_id=agent_id, input_message=message,
                             output_message=full_output + note, tool_calls=tool_calls,
                             latency_ms=int((time.monotonic() - start_ms) * 1000),
-                            input_tokens=estimated_input_tokens,
+                            **spent(counted, estimated_input_tokens),
                         )
                     watchdog.heartbeat(agent_id)
                     yield {"type": "done", "content": ""}
@@ -1032,6 +1039,7 @@ class Orchestrator:
                     try:
                         trimmed = emergency_trim(messages)
                         cb2 = UsageCallbackHandler()
+                        counted.append(cb2)
                         _retry_last_ai_text = ""
                         _retry_gen = executor.astream_events(
                             {"messages": trimmed}, config=run.start_over(callbacks=[cb2]), version="v2",
@@ -1065,8 +1073,7 @@ class Orchestrator:
                             await self._save_trace(
                                 db, agent_id=agent_id, input_message=message,
                                 output_message=full_output, latency_ms=latency_ms,
-                                total_tokens=cb2.tokens_used or None,
-                                input_tokens=estimate_messages_tokens(trimmed),
+                                **spent(counted, estimated_input_tokens),
                             )
                         watchdog.heartbeat(agent_id)
                         yield {"type": "done", "content": ""}
@@ -1079,6 +1086,7 @@ class Orchestrator:
                                 db, agent_id=agent_id, input_message=message,
                                 latency_ms=latency_ms, had_error=True,
                                 error_message=f"Payload too large even after trimming: {retry_err}",
+                                **spent(counted, estimated_input_tokens),
                             )
                         yield {"type": "error", "content": "Message too large for model context window"}
                         return
@@ -1090,6 +1098,7 @@ class Orchestrator:
                         await self._save_trace(
                             db, agent_id=agent_id, input_message=message,
                             latency_ms=latency_ms, had_error=True, error_message=str(e),
+                            **spent(counted, estimated_input_tokens),
                         )
                 yield {"type": "error", "content": failure_text(e, tools_done)}
                 return
@@ -1187,7 +1196,8 @@ class Orchestrator:
         if mention_hint:
             context_parts.append(mention_hint)
         context_block = "[Context]\n" + "\n\n".join(context_parts) + "\n[/Context]"
-        messages.append(HumanMessage(content=f"{context_block}\n\n{message}"))
+        # "said" keeps the user's own words apart from what Sutra adds.
+        messages.append(HumanMessage(content=f"{context_block}\n\n{message}", additional_kwargs={"said": message}))
         return messages
 
     async def _check_daily_token_budget(self, agent_id: str, db: AsyncSession) -> str | None:

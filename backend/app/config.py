@@ -166,6 +166,12 @@ class Settings(BaseSettings):
     # "claude_code" sends the whole chat turn to the host Fleet worker, which
     # runs the `claude` CLI with the user's Claude login (POST /exec/claude).
     # Uses fleet_worker_url + fleet_worker_token.
+    # "chat": they only answer, through scripts/chat_worker, without any tool. "agent": as command-line
+    # agents through the Fleet worker, where they may change files and run commands.
+    cli_agents_mode: str = "chat"
+    chat_worker_url: str = "http://host.docker.internal:7479"
+    chat_worker_token: str = ""
+    # The rest of this block holds for "agent" only.
     claude_code_permission_mode: str = "acceptEdits"    # default | acceptEdits | plan
     claude_code_allowed_tools: str = ""                 # comma-separated, e.g. "Bash(python3:*)"
     claude_code_timeout_sec: int = 900                  # per turn; worker caps it too

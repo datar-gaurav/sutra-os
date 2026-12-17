@@ -1,7 +1,9 @@
 """Langchain callbacks for tracking LLM model usage and enforcing limits."""
 
 import datetime
+import json
 import logging
+from collections.abc import Iterable
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
@@ -14,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.execution_profile import model_is_local
 from app.core.priority import is_background, priority_gate
+from app.core.token_guard import estimate_messages_tokens
 from app.db.session import async_session_factory
 from app.models.usage import ModelUsage, ModelLimit
 from app.config import settings
@@ -40,6 +43,8 @@ class UsageCallbackHandler(AsyncCallbackHandler):
         super().__init__()
         self.raise_error = True
         self.tokens_used = 0
+        self.input_used = 0
+        self._asked: dict[UUID, int] = {}  # estimated size of the requests under way
         # We don't maintain a session directly since we might be called
         # concurrently, we'll spawn ad-hoc async paths via sessionmaker.
 
@@ -55,6 +60,8 @@ class UsageCallbackHandler(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> Any:
         """Run when chat model starts running."""
+        tools = (kwargs.get("invocation_params") or {}).get("tools") or []
+        self._asked[run_id] = sum(map(estimate_messages_tokens, messages)) + (len(json.dumps(tools, default=str)) // 4 if tools else 0)
         
         provider = None
         model = None
@@ -136,35 +143,36 @@ class UsageCallbackHandler(AsyncCallbackHandler):
         parent_run_id: Optional[UUID] = None,
         **kwargs: Any,
     ) -> Any:
-        """Capture token counts from LLM response for cost tracking."""
+        """Add up what the provider counted, or an estimate if it didn't say."""
+        asked = self._asked.pop(run_id, 0)
         try:
-            # Try llm_output dict (OpenAI, Anthropic, etc.)
-            if hasattr(response, "llm_output") and response.llm_output:
-                usage = (
-                    response.llm_output.get("token_usage")
-                    or response.llm_output.get("usage")
-                    or {}
-                )
-                total = (
-                    usage.get("total_tokens")
-                    or usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
-                )
-                if total:
-                    self.tokens_used = int(total)
-                    return
-
-            # Try usage_metadata on individual generation messages (newer LangChain)
-            for gen_list in (response.generations or []):
-                for gen in gen_list:
-                    msg = getattr(gen, "message", None)
-                    meta = getattr(msg, "usage_metadata", None) if msg else None
-                    if meta:
-                        total = (
-                            meta.get("total_tokens")
-                            or meta.get("input_tokens", 0) + meta.get("output_tokens", 0)
-                        )
-                        if total:
-                            self.tokens_used = int(total)
-                            return
+            given, total = _counted(response)
+            if not total:
+                given, total = asked, asked + sum(len(g.text) for gens in response.generations for g in gens) // 4
+            self.input_used += given
+            self.tokens_used += total
         except Exception as e:
-            logger.debug(f"Failed to capture token count: {e}")
+            logger.warning("Couldn't count the tokens of a model call: %s", type(e).__name__)
+
+    async def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> Any:
+        self._asked.pop(run_id, None)
+
+
+def _counted(response: LLMResult) -> tuple[int, int]:
+    """(input, all) tokens of a call as its provider reports them, or zeros."""
+    found = [(response.llm_output or {}).get("token_usage"), (response.llm_output or {}).get("usage")]
+    found += [getattr(getattr(g, "message", None), "usage_metadata", None) for gens in response.generations for g in gens]
+    for usage in found:
+        if usage:
+            given = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
+            total = int(usage.get("total_tokens") or given + int(usage.get("output_tokens") or usage.get("completion_tokens") or 0))
+            if total:
+                return given, total
+    return 0, 0
+
+
+def spent(counts: Iterable[UsageCallbackHandler], estimated_input: int) -> dict[str, int | None]:
+    """What all attempts of a turn used, as its trace keeps it."""
+    counts = list(counts)
+    return {"total_tokens": sum(c.tokens_used for c in counts) or None,
+            "input_tokens": sum(c.input_used for c in counts) or estimated_input}

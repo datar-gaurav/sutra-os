@@ -45,7 +45,7 @@ def test_the_client_gives_up_at_once(monkeypatch, provider):
 
 @pytest.mark.parametrize("status,body,expected", [
     (410, {}, True), (500, {}, True), (404, {}, True), (500, {"message": "context size exceeded"}, False),
-    (400, {"code": "tool_use_failed"}, True), (400, {"code": "invalid_request"}, False), (401, {}, False),
+    (400, {"code": "tool_use_failed"}, True), (400, {"code": "invalid_request"}, False), (401, {}, True), (403, {}, False),
 ])
 def test_when_another_model_is_asked(status, body, expected):
     response = httpx.Response(status, request=httpx.Request("POST", "http://x"))

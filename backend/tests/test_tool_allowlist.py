@@ -4,6 +4,7 @@ import pytest
 
 from app.api.routes import chat
 from app.api.schemas import ChatRequest
+from app.config import settings
 from app.core import execution_profile as ep
 from app.core.agent_manager import agent_manager
 from app.core.read_only_tools import is_read_only
@@ -73,8 +74,12 @@ async def test_command_line_agents_are_refused(env, monkeypatch):  # noqa: F811
     agent = await env.agent(purpose_id="p")
     from app.core.orchestrator import orchestrator
 
+    monkeypatch.setattr(settings, "cli_agents_mode", "agent")
     with ep.tool_limit([]), pytest.raises(RuntimeError, match="command-line"):
         await orchestrator._resolve_executor_for_request(agent, 10, object())
+    monkeypatch.setattr(settings, "cli_agents_mode", "chat")  # then it has no tools to misuse
+    with ep.tool_limit([]):
+        assert (await orchestrator._resolve_executor_for_request(agent, 10, object()))[1] == "codex"
 
 
 async def test_the_model_is_told_about_the_limits(env):  # noqa: F811
