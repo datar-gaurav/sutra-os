@@ -16,7 +16,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app.core import action_policy, gate_stats
 from app.core.chat_models import EmptyCompletionError
-from app.core.execution_profile import outside_limit
+from app.core.execution_profile import PrivacyViolation, outside_limit
 from app.core.read_only_tools import is_read_only
 
 
@@ -51,6 +51,15 @@ def refusal(call: dict) -> ToolMessage:
 
 def not_run(call: dict, reason: str) -> ToolMessage:
     return ToolMessage(content=f"'{call['name']}' was NOT run: {reason}. Don't claim that it was done.",
+                       name=call["name"], tool_call_id=call["id"], status="error")
+
+
+def lookup_failed(call: dict, error: Exception) -> ToolMessage:
+    """A failed lookup changed nothing, so the turn goes on and the model can say what it couldn't see."""
+    from app.core.redact import redact_text
+
+    return ToolMessage(content=f"'{call['name']}' couldn't look this up: {redact_text(str(error) or type(error).__name__)[:300]}. "
+                               "Say so if it matters; don't guess what it would have shown.",
                        name=call["name"], tool_call_id=call["id"], status="error")
 
 
@@ -94,7 +103,11 @@ class TurnRun:
                 return await execute(request)
         except NotStarted as e:
             return not_run(request.tool_call, str(e))
+        except PrivacyViolation:
+            raise
         except Exception as e:
+            if request.tool is not None and is_read_only(name):
+                return lookup_failed(request.tool_call, e)
             mark_tool_error(e, name)
             raise
 

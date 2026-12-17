@@ -19,7 +19,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from sqlalchemy import select
 
 from app.core import action_approvals, action_policy, gate_stats, vault
-from app.core.execution_profile import outside_limit
+from app.core.execution_profile import PrivacyViolation, outside_limit
 from app.core.read_only_tools import is_read_only
 from app.core.redact import redact, redact_text
 from app.core.runs import store
@@ -31,6 +31,7 @@ from app.core.turn_run import (
     UnsafeToRetry,
     count,
     inside_tool,
+    lookup_failed,
     mark_tool_error,
     message_text,
     not_run,
@@ -187,6 +188,8 @@ class DurableTurn(TurnRun):
             # A tool that fails part-way may have acted, for example a request that timed out.
             await self._finish(key, "failed" if read_only else "unknown", {"error": type(e).__name__})
             if read_only:
+                if not isinstance(e, PrivacyViolation):
+                    return lookup_failed(call, e)
                 mark_tool_error(e, call["name"])
                 raise
             raise self._stop(OutcomeUnknown(f"'{call['name']}' failed and may already have taken effect")) from e

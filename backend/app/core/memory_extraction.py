@@ -171,7 +171,10 @@ async def _with_a_model(db: AsyncSession, agent: Agent, work: Callable[[str, str
             if not may_switch():
                 break
         else:
-            await record_usage(*choice, 1500)
+            try:
+                await record_usage(*choice, 1500)
+            except Exception:
+                logger.debug("Usage of %s/%s not counted", *choice, exc_info=True)  # the work is done all the same
             return result
     raise problem
 
@@ -245,13 +248,13 @@ async def extract_memories(jobs: list[BackgroundJob], db: AsyncSession) -> None:
             llm = llm_registry.get_chat_model(
                 provider=provider, model=model, temperature=0.1, max_tokens=400 if is_private() else 1200)
             with request_kind(MEMORY_EXTRACTION):
-                return await llm.ainvoke([HumanMessage(content=prompt)])
+                response = await llm.ainvoke([HumanMessage(content=prompt)])
+            return parse_facts(str(response.content), limit)
 
-        response = await _with_a_model(db, agent, _ask)
         try:
-            facts = parse_facts(str(response.content), limit)
+            facts = await _with_a_model(db, agent, _ask)
         except ValueError as e:
-            # The same prompt would likely fail again, so don't retry it.
+            # No model wrote the list. The same prompt would likely fail again, so don't retry it.
             logger.info("Memory extraction reply unusable: %s", e)
             facts = []
         for fact in facts:
