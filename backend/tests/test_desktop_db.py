@@ -72,11 +72,11 @@ def test_steps_have_one_kind_the_strictest():
     assert desktop.check([LOOK, TYPE, LOOK])[1] == "change"
 
 
-def test_there_is_no_mode_that_acts(monkeypatch):
-    for mode, on in (("off", False), ("on", False), ("live", False), ("", False), ("dry_run", True)):
+def test_it_acts_only_in_one_mode(monkeypatch):
+    for mode, on, acts in (("off", False, False), ("on", True, True), ("live", False, False), ("", False, False), ("dry_run", True, False)):
         monkeypatch.setattr(settings, "desktop_mode", mode)
-        assert desktop.enabled() is on
-    for change in ({"acted": True}, {"version": 2}, {"done": "yes"}):
+        assert (desktop.enabled(), desktop.acts()) == (on, acts)
+    for change in ({"version": 2}, {"done": "yes"}):
         with pytest.raises(ValidationError):
             says({"digest": "a" * 64}, "look", **change)
     assert settings.__class__.model_fields["desktop_mode"].default == "off"
@@ -178,7 +178,7 @@ async def test_only_private_and_only_when_on(desk, monkeypatch):
     try:
         with profile_scope(True):
             assert "At most 5" in await tool.ainvoke({"steps": [LOOK] * 6})
-            monkeypatch.setattr(settings, "desktop_mode", "on")
+            monkeypatch.setattr(settings, "desktop_mode", "live")
             assert "turned off" in await tool.ainvoke({"steps": [LOOK]})
     finally:
         automations.acting_for.reset(token)
@@ -210,7 +210,7 @@ async def test_the_routes(desk, monkeypatch):
         rid = await ask([TYPE])
         taken = (await c.post("/api/desktop/take", headers=head)).json()
         body = {"version": 1, "digest": taken["digest"], "acted": True, "steps": [{"kind": "change", "way": "native"}]}
-        assert (await c.post(f"/api/desktop/{rid}/answer", headers=head, json=body)).status_code == 422
+        assert (await c.post(f"/api/desktop/{rid}/answer", headers=head, json=body)).status_code == 409  # a dry run did nothing
         assert (await c.post(f"/api/desktop/{rid}/answer", headers=head, json=body | {"acted": False})).status_code == 204
         assert (await c.post(f"/api/desktop/{rid}/answer", headers=head, json=body | {"acted": False})).status_code == 409
         listed = await c.get("/api/desktop/", headers=head)

@@ -1,4 +1,4 @@
-"""Requests to Mac apps, as a dry run (S8.1): the Mac says what it would do, and nothing can be done.
+"""Requests to Mac apps: what something would be (dry run, S8.1), and a few things that can be done (S8.2).
 
   agent     calls ``desktop_dry_run`` with up to five steps from ACTIONS, all in one app
   Sutra     checks them against its own rules and keeps them for a minute
@@ -7,14 +7,24 @@
   agent     is told kind, way and what it would need. Never what the Mac saw: names, paths and
             window titles stay on the Mac, so nothing from the screen reaches a model.
 
-There is no message that asks the Mac to act, and an answer that claims it did is refused.
-Only a private agent with the capability ``mac_apps`` can ask. ``DESKTOP_MODE`` is off or dry_run;
+Acting (``DESKTOP_MODE=on``) is only for NATIVE: open a document, bring an app forward, show a file.
+
+  approval  ``desktop_act`` always needs Touch ID, in every gate mode. The finger signs the digest of
+            exactly these steps (action_approvals.signed_text), and the signature is kept.
+  request   Sutra signs the whole message with its own key, which the Mac knows from its settings.
+            It holds the approved text and the finger's signature, so the Mac checks by itself that
+            a person approved these steps. One approval serves one request, here and on the Mac.
+  outcome   A request that the Mac never took hasn't happened. One that it took and didn't answer
+            is an unknown outcome, and isn't repeated.
+
+Only a private agent with the capability ``mac_apps`` can ask. ``DESKTOP_MODE`` is off, dry_run or on;
 anything else counts as off.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -77,27 +87,64 @@ ACTIONS: dict[str, tuple[str, frozenset[str]]] = {
 }
 
 
+NATIVE = frozenset({"open_document", "bring_forward", "show_in_finder"})  # what can be done at all
+ANSWER_TIME = 30  # after the deadline, for one that the Mac has begun
+
+
 class StepAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     kind: Literal["look", "harmless", "change", "external", "destructive", "refused"]
     way: Literal["native", "accessibility", "none"]
     reason: str | None = Field(default=None, max_length=30)
+    outcome: Literal["done", "not_done", "unknown"] | None = None  # only after acting
 
 
 class Answer(BaseModel):
-    """What the Mac says. ``acted`` exists so that a claim to have acted is noticed."""
+    """What the Mac says. ``acted``: it began to do something. After a dry run that is refused."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     version: Literal[1]
     digest: str = Field(min_length=64, max_length=64)
-    acted: Literal[False]
+    acted: bool
     steps: list[StepAnswer] = Field(min_length=1, max_length=MOST_STEPS)
 
 
 def enabled() -> bool:
-    return settings.desktop_mode.strip().lower() == "dry_run"
+    return settings.desktop_mode.strip().lower() in ("dry_run", "on")
+
+
+def acts() -> bool:
+    return settings.desktop_mode.strip().lower() == "on"
+
+
+# ── Sutra's signature ────────────────────────────────────────────────────────
+
+
+def _key():
+    """Made from SECRET_KEY, so there is nothing more to keep. With another SECRET_KEY the Mac has to be told anew."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    return Ed25519PrivateKey.from_private_bytes(HKDF(
+        hashes.SHA256(), 32, salt=None, info=b"sutra-desktop-requests-v1").derive(settings.secret_key.encode()))
+
+
+def public_key() -> dict[str, str]:
+    """``code``: eight characters that a person compares with those on the Mac."""
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    raw = _key().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    return {"public_key": base64.b64encode(raw).decode(), "code": hashlib.sha256(raw).hexdigest()[:8].upper()}
+
+
+def _signed(message: dict) -> dict:
+    """The text that was signed is sent as it is, so there is only one way to read it."""
+    said = json.dumps(message, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    signature = _key().sign(b"sutra-desktop-v2\n" + said.encode("utf-8"))
+    return {"version": 2, "mode": "act", "signed": said, "signature": base64.b64encode(signature).decode()}
 
 
 def check(raw: Any) -> tuple[list[dict[str, Any]], str]:
@@ -145,7 +192,36 @@ def fingerprint(user_id: str, request_id: str, steps: list[dict]) -> str:
 _now = func.clock_timestamp
 
 
-async def ask(user_id: str, agent_id: str, raw: Any) -> str:
+async def act(user_id: str, agent_id: str, raw: Any, call: tuple[str, str]) -> str:
+    """Like ``ask``, for steps that are to be done. ``call``: the run and the call whose approval was just used."""
+    from app.models.action_approval import ActionApproval
+    from app.models.agent_run import AgentRun
+
+    if not acts():
+        raise Refused("Doing something on the desktop is turned off.")
+    steps, _ = check(raw)
+    if steps != raw:
+        raise Refused("Leave out fields that are empty.")  # the Mac compares with what was approved
+    if not {s["action"] for s in steps} <= NATIVE:
+        raise Refused("Only opening a document, bringing an app forward and showing a file can be done. The rest isn't built.")
+    if action_policy.origin() == action_policy.AUTONOMOUS:
+        raise Refused("Without somebody asking for it, nothing is done on the desktop.")
+    async with store.session() as db:
+        approval = (await db.execute(select(ActionApproval).where(
+            ActionApproval.run_id == call[0], ActionApproval.call_key == call[1], ActionApproval.status == "used"))).scalar_one_or_none()
+        run = await db.get(AgentRun, call[0])
+    if approval is None or run is None or run.user_id != user_id or approval.tool != "desktop_act" or not approval.signature or approval.hidden:
+        raise Refused("This wasn't approved with Touch ID.")
+    said = action_policy.approved_text(
+        action_policy.describe("desktop_act", {"steps": raw}), user_id=user_id, agent_id=approval.agent_id, run_id=run.id)
+    if hashlib.sha256(said.encode("utf-8", "surrogatepass")).hexdigest() != approval.digest:
+        raise Refused("These aren't the steps that were approved.")
+    return await ask(user_id, agent_id, steps, {
+        "id": approval.id, "digest": approval.digest, "text": said, "expires_at": int(approval.expires_at.timestamp()),
+        "signature": approval.signature})
+
+
+async def ask(user_id: str, agent_id: str, raw: Any, approval: dict | None = None) -> str:
     """Keep a request for the Mac to fetch. Returns its id."""
     from app.core.execution_profile import is_private
 
@@ -163,9 +239,11 @@ async def ask(user_id: str, agent_id: str, raw: Any) -> str:
             DesktopRequest.expires_at > _now()))).scalar_one()
         if waiting >= MOST_OPEN:
             raise Refused("Too many desktop requests are waiting. Try again later.")
+        if approval and (await db.execute(select(DesktopRequest.id).where(DesktopRequest.approval_id == approval["id"]))).first():
+            raise Refused("This approval was already used.")
         row = DesktopRequest(
-            user_id=user_id, agent_id=agent_id, app=steps[0]["app"], actions=",".join(s["action"] for s in steps), kind=kind,
-            steps=len(steps), digest="", content=vault.encrypt_secret(json.dumps(steps, ensure_ascii=False)),
+            mode="act" if approval else "dry_run", approval_id=approval and approval["id"], user_id=user_id, agent_id=agent_id, app=steps[0]["app"], actions=",".join(s["action"] for s in steps), kind=kind,
+            steps=len(steps), digest="", content=vault.encrypt_secret(json.dumps({"steps": steps, "approval": approval}, ensure_ascii=False)),
             expires_at=_now() + text(f"interval '{LASTS} seconds'"))
         db.add(row)
         await db.flush()
@@ -184,9 +262,15 @@ async def take(user_id: str) -> dict | None:
         ).order_by(DesktopRequest.created_at).limit(1).with_for_update(skip_locked=True))).scalar_one_or_none()
         if row is None:
             return None
-        steps = json.loads(vault.decrypt_secret(row.content))
+        kept = json.loads(vault.decrypt_secret(row.content))
+        steps = kept["steps"]
         row.status = "taken"
         await db.commit()
+        if row.mode == "act":
+            if not acts():
+                return None  # turned off in between
+            return _signed({"id": row.id, "digest": row.digest, "mode": "act", "expires_at": int(row.expires_at.timestamp()),
+                            "steps": steps, "profile": "private_local", "approval": kept["approval"]})
         return {"version": VERSION, "id": row.id, "digest": row.digest, "mode": "dry_run", "kind": row.kind,
                 "expires_at": int(row.expires_at.timestamp()), "steps": steps}
 
@@ -198,9 +282,13 @@ async def answered(user_id: str, request_id: str, answer: Answer) -> bool:
             DesktopRequest.id == request_id, DesktopRequest.user_id == user_id).with_for_update())).scalar_one_or_none()
         if row is None or row.status != "taken" or not hmac.compare_digest(row.digest, answer.digest) or row.steps != len(answer.steps):
             return False
+        if row.mode == "act":
+            return await _did(db, row, answer)
+        if answer.acted or any(s.outcome for s in answer.steps):  # a dry run can't have done anything
+            return False
         if (await db.execute(select(DesktopRequest.expires_at <= _now()).where(DesktopRequest.id == request_id))).scalar_one():
             return False
-        own = [ACTIONS[s["action"]][0] for s in json.loads(vault.decrypt_secret(row.content))]
+        own = [ACTIONS[s["action"]][0] for s in json.loads(vault.decrypt_secret(row.content))["steps"]]
         found = [{"kind": max(a.kind, k, key=ORDER.index), "way": a.way, "reason": a.reason if a.reason in REASONS else None}
                  for a, k in zip(answer.steps, own, strict=True)]
         worst = max((s["kind"] for s in found), key=ORDER.index)
@@ -215,6 +303,59 @@ async def answered(user_id: str, request_id: str, answer: Answer) -> bool:
         row.content, row.ended_at = None, _now()
         await db.commit()
         return True
+
+
+async def _did(db: Any, row: DesktopRequest, answer: Answer) -> bool:
+    """After acting. Also late: that something was done is always better to know."""
+    outcomes = [s.outcome or "not_done" for s in answer.steps]
+    if not answer.acted and "done" in outcomes:
+        return False
+    row.status = "unknown" if "unknown" in outcomes else "done" if set(outcomes) == {"done"} else "refused"
+    row.reason = next((s.reason for s in answer.steps if s.reason in REASONS), None)
+    row.way = "native" if answer.acted else "none"
+    row.answer = vault.encrypt_secret(json.dumps([{"outcome": o, "reason": s.reason if s.reason in REASONS else None}
+                                                  for o, s in zip(outcomes, answer.steps, strict=True)]))
+    row.content, row.ended_at = None, _now()
+    await db.commit()
+    return True
+
+
+class Unknown(RuntimeError):
+    """The Mac began and nobody knows how it ended. The run stops, and a person says what happened."""
+
+
+async def done(request_id: str) -> str:
+    """Wait until the steps are done. ``Refused``: certainly nothing happened."""
+    while True:
+        async with store.session() as db:
+            row = (await db.execute(select(DesktopRequest).where(DesktopRequest.id == request_id).with_for_update())).scalar_one_or_none()
+            if row is None:
+                raise Unknown("The request is gone.")
+            over, long_over = (await db.execute(select(
+                DesktopRequest.expires_at <= _now(), DesktopRequest.expires_at <= _now() - text(f"interval '{ANSWER_TIME} seconds'"),
+            ).where(DesktopRequest.id == request_id))).one()
+            if row.status == "waiting" and over:
+                row.status, row.content, row.ended_at = "expired", None, _now()
+            elif row.status == "taken" and long_over:
+                row.status, row.content, row.ended_at = "unknown", None, _now()
+            status, answer, began, actions, app = row.status, row.answer, row.way != "none", row.actions.split(","), row.app
+            await db.commit()
+        if status == "expired":
+            raise Refused("The Mac didn't take the request in time. Is the Powerdial app open, with this switched on?")
+        if status == "stopped":
+            raise Refused("It was stopped on the Mac before it began.")
+        if status == "unknown":
+            raise Unknown("The Mac began and the outcome isn't known.")
+        if answer:
+            break
+        await asyncio.sleep(0.5)
+    found = json.loads(vault.decrypt_secret(answer))
+    if not began:
+        why = next((REASONS[s["reason"]] for s in found if s["reason"]), "the Mac refused it")
+        raise Refused(f"The Mac did nothing: {why}. A new attempt needs a new approval.")
+    lines = [f"{i}. {a} in {app}: {'done' if s['outcome'] == 'done' else 'not done'}." + (f" Reason: {REASONS[s['reason']]}." if s["reason"] else "")
+             for i, (a, s) in enumerate(zip(actions, found, strict=True), 1)]
+    return "On the Mac:\n" + "\n".join(lines)
 
 
 async def wait(request_id: str) -> str:
@@ -233,14 +374,16 @@ async def wait(request_id: str) -> str:
     found, actions = json.loads(vault.decrypt_secret(row.answer)), row.actions.split(",")
     lines = [f"{i}. {a} in {row.app}: {s['kind']}. " + (f"Would need {NEEDS[s['kind']]}." if s["kind"] in NEEDS else "Also with an approval.") + (f" Reason: {REASONS[s['reason']]}." if s["reason"] else "")
              for i, (a, s) in enumerate(zip(actions, found, strict=True), 1)]
-    return "Dry run. Nothing was done on the Mac, and it can't be done yet. What it would be:\n" + "\n".join(lines)
+    return "Dry run. Nothing was done on the Mac. What it would be:\n" + "\n".join(lines)
 
 
 async def stop(user_id: str) -> int:
     """The emergency stop, when it reaches Sutra. On the Mac it has already worked without."""
     async with store.session() as db:
+        # What the Mac has begun to do isn't known to be undone. Its answer, or the time, says how it ended.
         done = await db.execute(update(DesktopRequest).where(
-            DesktopRequest.user_id == user_id, DesktopRequest.status.in_(("waiting", "taken"))).values(
+            DesktopRequest.user_id == user_id,
+            (DesktopRequest.status == "waiting") | ((DesktopRequest.status == "taken") & (DesktopRequest.mode == "dry_run"))).values(
             status="stopped", reason="stopped", content=None, ended_at=_now()))
         await db.commit()
         return done.rowcount
@@ -250,14 +393,17 @@ async def recent(user_id: str) -> list[dict]:
     async with store.session() as db:
         rows = (await db.execute(select(DesktopRequest).where(
             DesktopRequest.user_id == user_id).order_by(DesktopRequest.created_at.desc()).limit(100))).scalars()
-        return [{k: getattr(r, k) for k in ("id", "status", "app", "actions", "kind", "way", "reason", "steps", "created_at", "ended_at")} for r in rows]
+        return [{k: getattr(r, k) for k in ("id", "mode", "status", "app", "actions", "kind", "way", "reason", "steps", "created_at", "ended_at")} for r in rows]
 
 
 async def forget_desktop() -> None:
     """Contents go when a request has ended, records after 90 days. Runs also when the mode is off."""
     async with store.session() as db:
         await db.execute(update(DesktopRequest).where(
-            DesktopRequest.status.in_(("waiting", "taken")), DesktopRequest.expires_at <= _now()).values(status="expired", ended_at=_now()))
+            (DesktopRequest.status == "waiting") | ((DesktopRequest.status == "taken") & (DesktopRequest.mode == "dry_run")),
+            DesktopRequest.expires_at <= _now()).values(status="expired", ended_at=_now()))
+        await db.execute(update(DesktopRequest).where(
+            DesktopRequest.status == "taken", DesktopRequest.expires_at <= _now() - text("interval '5 minutes'")).values(status="unknown", ended_at=_now()))
         await db.execute(update(DesktopRequest).where(
             DesktopRequest.status.not_in(("waiting", "taken")), DesktopRequest.ended_at < _now() - text("interval '10 minutes'"),
         ).values(content=None, answer=None))

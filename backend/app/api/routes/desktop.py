@@ -1,4 +1,4 @@
-"""Desktop requests for Powerdial's Mac app (app/core/desktop.py). Nothing here asks the Mac to act."""
+"""Desktop requests for Powerdial's Mac app (app/core/desktop.py)."""
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
@@ -29,6 +29,12 @@ async def answer(request_id: str, payload: desktop.Answer, user=Depends(get_curr
 @router.post("/stop")
 async def stop(user=Depends(get_current_user)):
     return {"stopped": await desktop.stop(user.id)}
+
+
+@router.get("/key")
+async def key(user=Depends(get_current_user)):
+    """The Mac recognises Sutra by this. A person compares the code on both screens."""
+    return desktop.public_key()
 
 
 @router.get("/")

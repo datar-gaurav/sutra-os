@@ -268,6 +268,7 @@ async def decide(
         approval.status = "approved" if approve else "rejected"
         approval.decided_by, approval.decided_via, approval.decided_at = user_id, via, _now()
         approval.device_id = device_id if via == DEVICE else None
+        approval.signature = signature if via == DEVICE and approval.kind == policy.DESKTOP else None
         store.add_event(db, run, "approval_decided", {
             "approval_id": approval.id, "tool": approval.tool, "approved": approve, "via": via})
         store.continue_waiting(db, run)

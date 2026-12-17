@@ -448,6 +448,18 @@ MIGRATIONS: list[tuple[str, str]] = [
         "ALTER TABLE skills DROP COLUMN IF EXISTS created_by_agent_id",
     ),
     (
+        "action_approvals.signature",
+        "ALTER TABLE action_approvals ADD COLUMN IF NOT EXISTS signature VARCHAR(400)",
+    ),
+    (
+        "desktop_requests.mode",
+        "ALTER TABLE desktop_requests ADD COLUMN IF NOT EXISTS mode VARCHAR(8) NOT NULL DEFAULT 'dry_run'",
+    ),
+    (
+        "desktop_requests.approval_id",
+        "ALTER TABLE desktop_requests ADD COLUMN IF NOT EXISTS approval_id VARCHAR(36) UNIQUE",
+    ),
+    (
         "automation_runs.settled",
         "ALTER TABLE automation_runs ADD COLUMN IF NOT EXISTS settled VARCHAR(12)",
     ),

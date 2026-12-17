@@ -40,6 +40,7 @@ class ActionApproval(Base, TimestampMixin):
     decided_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     decided_via: Mapped[str | None] = mapped_column(String(20), nullable=True)  # session, screen, device, ...
     device_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    signature: Mapped[str | None] = mapped_column(String(400), nullable=True)  # the device's; the Mac checks it again before it acts
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

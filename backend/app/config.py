@@ -273,7 +273,7 @@ class Settings(BaseSettings):
     confidential_workspaces: str = ""       # names of projects and repositories that are never counted, comma-separated
 
     # ── Mac apps (S8, app/core/desktop.py) ─────────────────────────────────
-    desktop_mode: str = "off"               # off, or dry_run: the Mac says what it would do. There is no mode that acts
+    desktop_mode: str = "off"               # off, dry_run (the Mac says what it would do) or on (it also opens documents and shows files, each approved with Touch ID)
 
     # ── Repository reviews (S4, app/core/reviews.py) ───────────────────────
     review_enabled: bool = False            # nothing starts a review by itself, also when this is on

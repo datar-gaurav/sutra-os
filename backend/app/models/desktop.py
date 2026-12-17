@@ -1,4 +1,4 @@
-"""What an agent asked the Mac to do (app/core/desktop.py). In S8.1 the Mac only says what it would do."""
+"""What an agent asked the Mac to do (app/core/desktop.py), or only what it would do."""
 
 from datetime import datetime
 
@@ -17,7 +17,9 @@ class DesktopRequest(Base, TimestampMixin):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
     user_id: Mapped[str] = mapped_column(String(36), nullable=False)
     agent_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    status: Mapped[str] = mapped_column(String(10), nullable=False, default="waiting")  # taken, planned, refused, expired, stopped
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="waiting")  # taken, planned, done, refused, expired, stopped, unknown
+    mode: Mapped[str] = mapped_column(String(8), nullable=False, default="dry_run", server_default="dry_run")  # or act
+    approval_id: Mapped[str | None] = mapped_column(String(36), nullable=True, unique=True)  # used for this one request
     app: Mapped[str] = mapped_column(String(20), nullable=False)
     actions: Mapped[str] = mapped_column(String(200), nullable=False)
     kind: Mapped[str] = mapped_column(String(12), nullable=False)

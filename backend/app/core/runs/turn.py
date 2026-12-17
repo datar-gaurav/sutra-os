@@ -13,6 +13,7 @@ import hashlib
 import json
 import uuid
 from datetime import datetime, timezone
+from contextvars import ContextVar
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
@@ -40,6 +41,10 @@ from app.core.turn_run import (
 from app.models.agent_run import RunEffect
 
 _MAX_EVENT_CHARS = 20_000
+
+
+# (run id, call key) of the tool call under way, for a tool that has to name its approval.
+current_call: ContextVar[tuple[str, str] | None] = ContextVar("current_call", default=None)
 
 
 class OutcomeUnknown(UnsafeToRetry):
@@ -177,6 +182,7 @@ class DurableTurn(TurnRun):
             raise self._stop(e)
         self.acting += not read_only
         try:
+            current_call.set((self.lease.run_id, key))
             with inside_tool():
                 result = await execute(request)
         except NotStarted as e:
@@ -213,7 +219,7 @@ class DurableTurn(TurnRun):
             raise self.problem
         action = action_policy.describe(call["name"], call["args"])
         gated, audited = action_policy.needs_approval(action), False
-        if gated and not action_policy.enforced():
+        if gated and action.kind != action_policy.DESKTOP and not action_policy.enforced():
             action_policy.note_audit(action)
             gated, audited = False, True
         if self.stopping:

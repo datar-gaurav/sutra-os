@@ -9,6 +9,7 @@
   external     reaches another service or person               approval with Touch ID
   destructive  deletes, overwrites or runs commands            approval with Touch ID
   security     credentials, permissions, automations           approval with Touch ID
+  desktop      acts in another app on the Mac                  approval with Touch ID, in every mode
   unknown      everything that isn't listed here               approval with Touch ID
 
 Nothing a model, a prompt or an MCP server says changes a class. A user can name
@@ -38,7 +39,8 @@ logger = logging.getLogger(__name__)
 
 READ, NOTE, CONTAINED = "read", "note", "contained"
 LOCAL, EXTERNAL, DESTRUCTIVE, SECURITY, UNKNOWN = "local", "external", "destructive", "security", "unknown"
-TOUCH_ID = frozenset({EXTERNAL, DESTRUCTIVE, SECURITY, UNKNOWN})
+DESKTOP = "desktop"
+TOUCH_ID = frozenset({EXTERNAL, DESTRUCTIVE, SECURITY, DESKTOP, UNKNOWN})
 
 
 def _table(**classes: str) -> dict[str, str]:
@@ -69,6 +71,7 @@ _LISTED = _table(
     destructive="run_shell_command write_file analyze_data gcal_delete_event gdrive_move_file manage_ollama_model "
                 "alpaca_cancel_order start_review forge_start forge_generate_plan forge_execute_plan runtime_scripts_trigger_run "
                 "smart_organizer_run_batch smart_organizer_ingest smart_organizer_triage_urgent",
+    desktop="desktop_act",  # the Mac checks the signature too, and does nothing without it
     security="control_agent create_agent_from_template archive_agent create_workflow execute_workflow "
              "schedule_self cancel_trigger get_clipboard",  # a clipboard often holds a password
 )
@@ -214,12 +217,16 @@ def note_audit(action: Action) -> None:
     logger.info("gate audit: %s (%s, %s) would need approval", action.tool, action.kind, _origin.get())
 
 
-def digest(action: Action, *, user_id: str, agent_id: str, run_id: str) -> str:
-    """Identifies exactly this action. The arguments come from the call, never from a description of it."""
+def approved_text(action: Action, *, user_id: str, agent_id: str, run_id: str) -> str:
+    """What an approval stands for, as text. It identifies exactly this action. The arguments come from the call, never from a description of it."""
     content = {
         "policy": policy_version(), "user": user_id, "agent": agent_id, "run": run_id, "tool": action.tool,
         "kind": action.kind, "server": server_of(action.tool), "target": action.target, "arguments": action.arguments,
     }
     # No default=: something that isn't plain JSON can't be shown faithfully, so it can't be approved.
-    text = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def digest(action: Action, *, user_id: str, agent_id: str, run_id: str) -> str:
+    text = approved_text(action, user_id=user_id, agent_id=agent_id, run_id=run_id)
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()

@@ -667,6 +667,13 @@ TOOL_CATALOG: list[dict] = [
         "is_dangerous": False,
     },
     {
+        "id": "desktop_act",
+        "name": "Open or Show on the Mac",
+        "description": "Open a document in TextEdit or Preview, bring an app to the front, or show a file in the Finder. Each time approved with Touch ID.",
+        "category": "desktop",
+        "is_dangerous": True,
+    },
+    {
         "id": "start_review",
         "name": "Start Review",
         "description": "Run the tests of one commit in a sealed copy on the Mac. Needs REVIEW_ENABLED and the review worker.",
