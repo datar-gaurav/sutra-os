@@ -7,6 +7,7 @@
       "start": ["~/models/launch_server.sh", "everyday"],
       "ready": "/health",
       "key_file": "~/models/.api-key",
+      "read_ahead": ["~/models/your-model.gguf"],
       "keep_seconds": 120,
       "memory_gb": 10
     },

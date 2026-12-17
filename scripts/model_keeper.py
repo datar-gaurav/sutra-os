@@ -62,6 +62,30 @@ def free_memory_gb() -> float | None:
         return None
 
 
+def read_ahead(path: Path, wanted, readers: int = 4) -> list[threading.Thread]:
+    """Bring a file into the system's file cache, in parallel. Takes no memory from programs, and it doesn't matter if it fails."""
+    try:
+        part = path.stat().st_size // readers + 1
+    except OSError as e:
+        log(f"can't read {path.name} ahead: {type(e).__name__}")
+        return []
+
+    def read(start: int) -> None:
+        try:
+            with open(path, "rb", buffering=0) as f:
+                f.seek(start)
+                left = part
+                while left > 0 and wanted() and (piece := f.read(min(16 << 20, left))):
+                    left -= len(piece)
+        except OSError:
+            pass
+
+    threads = [threading.Thread(target=read, args=(i * part,), daemon=True) for i in range(readers)]
+    for t in threads:
+        t.start()
+    return threads
+
+
 def started_at(pid: int) -> str:
     return subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
 
@@ -80,6 +104,7 @@ class Model:
     start_seconds: float = 180
     memory_gb: float = 0
     env: dict[str, str] = field(default_factory=dict)
+    read_ahead: list[str] = field(default_factory=list)  # model files; the server itself reads them piece by piece, which takes twice as long
 
     process: int | None = None  # its pid, if the keeper started it
     starting: bool = False
@@ -186,6 +211,8 @@ class Keeper:
                           f"{model.memory_gb:g} GB and {free:.0f} GB are free. Close something and try again.", retry_after=60)
         log(f"{model.name}: starting")
         begun = time.monotonic()
+        for path in model.read_ahead:
+            read_ahead(Path(path).expanduser(), lambda: model.starting and not self.closing)
         with open(self.state_dir / f"{model.name}.log", "wb") as out:
             child = subprocess.Popen(
                 [os.path.expanduser(a) for a in model.start], stdin=subprocess.DEVNULL, stdout=out, stderr=out,

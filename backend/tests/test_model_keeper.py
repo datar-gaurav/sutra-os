@@ -219,3 +219,25 @@ def test_only_this_machine(world):
     for bad in ({"listen": "0.0.0.0:1", "models": {}}, {"models": {"a": {"url": "http://10.0.0.1:1", "start": []}}}):
         with pytest.raises(ValueError):
             mk.serve(bad, world.dir / "other")
+
+
+def test_the_model_file_is_read_ahead_and_a_missing_one_does_not_matter(world, tmp_path):
+    file = tmp_path / "model.gguf"
+    file.write_bytes(os.urandom(1_000_003))
+    read = []
+    real = mk.read_ahead
+
+    def watch(path, wanted):
+        read.append(path.name)
+        return real(path, wanted)
+
+    mk.read_ahead = watch
+    try:
+        world.open(models={"a": {**world.model("a"), "read_ahead": [str(file), str(tmp_path / "gone.gguf")]}})
+        assert world.call("/a/x", {"n": 1})[0] == 200 and world.call("/a/x", {"n": 1})[0] == 200
+    finally:
+        mk.read_ahead = real
+    assert read == ["model.gguf", "gone.gguf"]  # once, at the start
+    threads = real(file, lambda: True)
+    [t.join(5) for t in threads]
+    assert len(threads) == 4 and not any(t.is_alive() for t in threads)
