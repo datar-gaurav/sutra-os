@@ -86,6 +86,8 @@ class Settings(BaseSettings):
 
     # Telegram
     telegram_bot_token: str = ""
+    # SHA-256 of tokens that became known. Telegram stays off with them, and works again with a new one.
+    telegram_blocked_tokens: str = ""
     telegram_default_chat_id: str = ""  # Default chat/user ID for proactive agent messages
 
     # Security — both MUST be set via environment / .env
