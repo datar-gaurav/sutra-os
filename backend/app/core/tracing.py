@@ -67,11 +67,24 @@ def span(name: str, **attributes: Any):
         yield None
         return
     try:
-        with _mlflow.start_span(name=name, attributes=_clean(attributes)) as s:
-            yield s
+        opened = _mlflow.start_span(name=name, attributes=_clean(attributes))
+        s = opened.__enter__()
     except Exception as e:
         logger.debug(f"span({name}) failed: {e}")
         yield None
+        return
+    # What fails inside the span is the caller's and goes on unchanged; only tracing may fail quietly.
+    failed: tuple = (None, None, None)
+    try:
+        yield s
+    except BaseException as e:
+        failed = (type(e), e, e.__traceback__)
+        raise
+    finally:
+        try:
+            opened.__exit__(*failed)
+        except Exception as e:
+            logger.debug(f"span({name}) failed to end: {e}")
 
 
 def set_attrs(span_obj: Any, **attributes: Any) -> None:
