@@ -13,6 +13,7 @@ from langchain_groq import ChatGroq
 from langchain_openai import ChatOpenAI
 
 from app.config import settings
+from app.core.redact import know
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,7 @@ class LLMRegistry:
         context_window: int | None = None,
     ):
         """Register an endpoint, or replace the one with the same name."""
+        know(api_key)
         # Re-registering keeps the position, so editing never changes a default.
         self._endpoints[name] = {
             "name": name,

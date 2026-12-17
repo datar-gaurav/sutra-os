@@ -1,7 +1,7 @@
 """Celery worker configuration."""
 
 from celery import Celery
-from celery.signals import worker_init, worker_process_init
+from celery.signals import after_setup_logger, after_setup_task_logger, worker_init, worker_process_init
 
 from app.config import settings
 
@@ -66,6 +66,14 @@ def _protect_worker(**_kwargs) -> None:
             time.sleep(_RETRY_SECONDS)
     except Exception as e:
         raise SystemExit(f"Refusing to start the worker: {e}") from e
+
+
+@after_setup_logger.connect
+@after_setup_task_logger.connect
+def _hide_credentials(logger=None, **_):
+    from app.core.logging_config import hide_credentials
+
+    hide_credentials(logger)
 
 
 @worker_process_init.connect

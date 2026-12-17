@@ -15,6 +15,7 @@ _PATTERNS = [re.compile(p, re.S) for p in (
     r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}", r"(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}", r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}",
     r"(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{16,}", r"(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}", r"(?<![A-Za-z0-9])xapp-[A-Za-z0-9-]{10,}",
     r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])", r"(?<![A-Za-z0-9])AIza[A-Za-z0-9_-]{30,}", r"(?<![A-Za-z0-9])gsk_[A-Za-z0-9]{20,}", r"(?<![A-Za-z0-9])nvapi-[A-Za-z0-9_-]{20,}",
+    r"(?<![A-Za-z0-9])(?:pplx|ntn|secret|GOCSPX)[_-][A-Za-z0-9_-]{24,}", r"(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}",
     r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", r"(?<![A-Za-z0-9])\d{8,10}:AA[A-Za-z0-9_-]{30,}",
 )]
 # A digit, "=" or a capital inside the word, so that "basic understanding" stays.
@@ -26,7 +27,31 @@ _URL = re.compile(r"(?i)(?<![A-Za-z0-9])([a-z][a-z0-9+.-]*://[^/\s:@]*:)[^@\s/]+
 _KEY = re.compile(r"(?i)(password|passwd|secret|api[_-]?key|access[_-]?key|token|private[_-]?key|credential|authorization)")
 
 
+_known: set[str] = set()
+_known_pattern: re.Pattern[str] | None = None
+
+
+def know(*values: str | None) -> None:
+    """These exact values are credentials, whatever they look like. Kept in memory only."""
+    global _known_pattern
+    # In pieces of a text, a credential is found because no space is in it.
+    new = {v.strip() for v in values if v and len(v.strip()) >= 12 and v.isascii() and not re.search(r"\s|^[a-z+]+://", v.strip())}
+    if new - _known:
+        _known.update(new)
+        _known_pattern = re.compile("|".join(re.escape(v) for v in sorted(_known, key=len, reverse=True)))
+
+
+def know_settings() -> None:
+    from app.config import settings
+
+    secret = re.compile(r"(?:_key|_token|_secret|password|^signal_key_git)$")
+    know(*(v for k, v in settings.model_dump().items()
+           if isinstance(v, str) and secret.search(k) and k != "whatsapp_verify_token"))
+
+
 def redact_text(text: str) -> str:
+    if _known_pattern:
+        text = _known_pattern.sub(HIDDEN, text)
     for pattern in _PATTERNS:
         text = pattern.sub(HIDDEN, text)
     text = _HEADER.sub(lambda m: f"{m[1]} {HIDDEN}", text)

@@ -180,6 +180,7 @@ async def lifespan(app: FastAPI):
     # Restore env vars from DB into os.environ (lost across restarts)
     try:
         import os as _os
+        from app.core.redact import know
         from app.core.vault import decrypt_secret
         from app.db.session import async_session_factory
         from app.models.env_var import EnvVar
@@ -189,7 +190,9 @@ async def lifespan(app: FastAPI):
             for row in result.scalars().all():
                 if row.is_secret:
                     try:
-                        _os.environ.setdefault(row.key, decrypt_secret(row.value))
+                        value = decrypt_secret(row.value)
+                        know(value)
+                        _os.environ.setdefault(row.key, value)
                     except Exception:
                         pass
                 else:
