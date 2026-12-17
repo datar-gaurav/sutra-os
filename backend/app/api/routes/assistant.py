@@ -95,7 +95,9 @@ async def set_defaults(payload: Defaults, db: AsyncSession = Depends(get_db), ca
         "voice_cloud_allowed": "voice_cloud_allowed"}
     update = {names[k]: v for k, v in given.items()}
     for way in ("typed", "voice"):
-        if chosen := await _about(db, given.get(f"{way}_agent_id")):
-            update[f"{way}_{'local' if chosen['private'] else 'cloud'}_agent"] = chosen["agent_id"]
+        # The one that is leaving as well, so that switching back finds it.
+        for id_ in (sys_settings.get(f"default_{way}_agent"), given.get(f"{way}_agent_id")) if f"{way}_agent_id" in given else ():
+            if agent := await _about(db, id_):
+                update[f"{way}_{'local' if agent['private'] else 'cloud'}_agent"] = agent["agent_id"]
     await sys_settings.update(db, update)
     return await _defaults(db)
