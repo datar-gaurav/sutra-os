@@ -32,11 +32,13 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 
 
 @contextmanager
-def _turn_options(payload: ChatRequest):
+def _turn_options(payload: ChatRequest, untrusted: bool = False):
     """What the request asks of its turn: how it was entered and which tools it may call."""
     kind = request_kind(VOICE) if payload.input_mode == "voice" else nullcontext()
     origin = action_policy.SPOKEN if payload.input_mode == "voice" else action_policy.TYPED
-    with kind, action_policy.origin_scope(origin), tool_limit(turn_allowlist(payload.input_mode, payload.tool_allowlist)):
+    if untrusted:  # another agent's text is in this conversation
+        origin = action_policy.AUTONOMOUS
+    with kind, action_policy.origin_scope(origin), action_policy.enforced_scope(untrusted), tool_limit(turn_allowlist(payload.input_mode, payload.tool_allowlist)):
         yield
 
 
@@ -293,7 +295,7 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     current_conversation_id.set(str(conversation.id))
 
     # Route to agent (pass db for memory injection)
-    with _turn_options(payload):
+    with _turn_options(payload, conversation.untrusted):
         result = await orchestrator.route_message(
             agent_id=payload.agent_id,
             message=effective_message,
@@ -392,7 +394,7 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     with profile_scope(agent_is_private(agent)):
         chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
 
-    conversation_id = conversation.id
+    conversation_id, untrusted = conversation.id, conversation.untrusted
     agent_id = payload.agent_id
     user_message = payload.message
     if switch_notice:
@@ -407,7 +409,7 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     await db.commit()
 
     async def event_generator():
-        with _turn_options(payload):
+        with _turn_options(payload, untrusted):
             async for event in _events():
                 yield event
 

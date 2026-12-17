@@ -6,7 +6,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import {
     LayoutDashboard, Bot, MessageSquare, Settings, Activity, Zap, GitMerge,
     Menu, CalendarClock, Blocks, Brain, ScrollText, LogOut, KanbanSquare,
-    MessagesSquare, ShieldCheck, FlaskConical, Network, Target, DollarSign, BookOpen,
+    MessagesSquare, ShieldCheck, Lightbulb, FlaskConical, Network, Target, DollarSign, BookOpen,
     Package, Mail, Webhook, BarChart3, ChevronDown, ChevronRight, Pencil, Sparkles, Link2, Hammer, TrendingUp,
     ExternalLink, HardDrive, Layers, Dna, Bell, FolderKanban, Gauge, ArrowUp, ArrowDown, Gavel, Inbox,
 } from "lucide-react";
@@ -88,6 +88,7 @@ const NAV_GROUPS: NavGroup[] = [
             { href: "/councils", label: "Council", icon: Gavel },
             { href: "/approvals", label: "Approvals", icon: ShieldCheck },
             { href: "/reviews", label: "Reviews", icon: FlaskConical },
+            { href: "/proactive", label: "Suggestions", icon: Lightbulb },
         ],
     },
     {

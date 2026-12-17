@@ -16,6 +16,8 @@ from app.api.routes import action_approvals, approvals, audit, authorization, co
 from app.api.routes import goals, triggers, financials
 from app.api.routes import automations as automations_routes
 from app.api.routes import batch_jobs as batch_jobs_routes
+from app.api.routes import activity as activity_routes
+from app.api.routes import proactive as proactive_routes
 from app.api.routes import reviews as reviews_routes
 from app.api.routes import knowledge
 from app.api.routes import agent_templates
@@ -995,6 +997,9 @@ app.include_router(chat.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(runs_routes.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(workflows.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(automations_routes.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(activity_routes.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(proactive_routes.source_router, prefix="/api")  # has its own key
+app.include_router(proactive_routes.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(reviews_routes.worker_router, prefix="/api")  # has its own key
 app.include_router(reviews_routes.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(jobs.router, prefix="/api", dependencies=_auth_dep)

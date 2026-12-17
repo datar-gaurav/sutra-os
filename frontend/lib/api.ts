@@ -649,6 +649,11 @@ export const chatApi = {
             method: "DELETE",
         }),
 
+    /** Conversations shown in Powerdial. Null while that is turned off (ACTIVITY_API_ENABLED). */
+    linked: () => apiFetch<string[]>("/api/activity/links").catch(() => null),
+    link: (conversationId: string, on: boolean) =>
+        apiFetch<void>(`/api/activity/links/${conversationId}`, { method: on ? "PUT" : "DELETE" }),
+
     dailyUsage: (agentId: string) =>
         apiFetch<AgentDailyUsage>(`/api/chat/usage/${agentId}`),
 
@@ -1562,6 +1567,41 @@ export const automationsApi = {
     cancel: (id: string) => apiFetch<AutomationRun>(`/api/automations/${id}/cancel`, { method: "POST" }),
     settle: (id: string, effect: string, outcome: "applied" | "not_applied") => apiFetch<unknown>(
         `/api/automations/${id}/effects/${effect}/settle`, { method: "POST", body: JSON.stringify({ outcome }) }),
+};
+
+// ─── Suggestions, in shadow mode ─────────────────────────────────────────────
+
+export type SuggestionAnswer = "useful_now" | "useful_later" | "known" | "not_useful" | "never";
+interface FormulaResult { score: number; at: string | null; held: string | null }
+export interface Suggestion {
+    id: string; rule: string; text: string; at: string; over: boolean; answer: SuggestionAnswer | null;
+    /** Only once it is rated. */
+    why?: { parts: Record<"urgency" | "importance" | "confidence" | "feedback", number>; product: FormulaResult; weighted: FormulaResult };
+}
+interface FormulaReport {
+    interruptions: number; rated: number; useful: number; usefulness: number | null; effectiveness: number | null;
+    dismissed: number; duplicates: number; missed: number; separation: number | null;
+}
+export interface ProactiveReport {
+    days: number; suggestions: number; unrated: number; reported_missed: number;
+    formulas: Record<"product" | "weighted", FormulaReport>; goal_met: Record<"product" | "weighted", boolean>;
+    goal: { days: number; usefulness: number; rated: number };
+    sources: { source: string; state: "ok" | "silent" | "failing" | "never"; ok_at: string | null; error: string | null; reports: number; active_signals: number }[];
+    activity: { day: string; looks: number; new: number; rated: number; product: number; weighted: number }[];
+}
+export interface WeeklyCounts {
+    sources: string[]; excluded_workspaces: number; kept_days: number;
+    patterns: Record<string, { week: string; occurrences: number; opportunities: number; rate: number | null }[]>;
+}
+
+export const proactiveApi = {
+    suggestions: () => apiFetch<Suggestion[]>("/api/proactive/suggestions"),
+    report: () => apiFetch<ProactiveReport>("/api/proactive/report"),
+    answer: (id: string, answer: SuggestionAnswer | null) =>
+        apiFetch<Suggestion>(`/api/proactive/suggestions/${id}/answer`, { method: "PUT", body: JSON.stringify({ answer }) }),
+    counts: () => apiFetch<WeeklyCounts>("/api/proactive/counts"),
+    deleteCounts: () => apiFetch<void>("/api/proactive/counts", { method: "DELETE" }),
+    missed: (note: string) => apiFetch<object>("/api/proactive/missed", { method: "POST", body: JSON.stringify({ note }) }),
 };
 
 // ─── Repository reviews ──────────────────────────────────────────────────────

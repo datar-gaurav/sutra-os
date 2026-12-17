@@ -28,7 +28,7 @@ async def save_request(db, run: AgentRun) -> None:
     message = Message(conversation_id=run.conversation_id, role="user", content=request["message"])
     db.add(message)
     await db.flush()
-    if request.get("automation"):  # not a person's words, so they neither switch the project nor are remembered
+    if request.get("automation") or request.get("untrusted"):  # not only a person's words, so they neither switch the project nor are remembered
         run.user_message_id = message.id
         await db.flush()
         return
