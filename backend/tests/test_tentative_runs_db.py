@@ -79,7 +79,7 @@ async def test_withdrawn_at_any_time_it_leaves_nothing(env, when):  # noqa: F811
     run = await new("Remember that my cat is", tentative=True)
     facts = []
 
-    async def fact(db, agent, text):
+    async def fact(db, agent, text, conversation_id=None):
         facts.append(text)
 
     env.mp.setattr("app.core.memory_extraction.save_explicit_fact", fact)
@@ -107,7 +107,7 @@ async def test_withdrawn_at_any_time_it_leaves_nothing(env, when):  # noqa: F811
 async def test_confirmed_it_is_like_any_other(env, when):  # noqa: F811
     facts = []
 
-    async def fact(db, agent, text):
+    async def fact(db, agent, text, conversation_id=None):
         facts.append(text)
 
     env.mp.setattr("app.core.memory_extraction.save_explicit_fact", fact)
