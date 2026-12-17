@@ -5,7 +5,7 @@ question; the asking model has. So it may pass on the question, but nothing pers
 numbers of people and accounts, nothing it was told from memory, nothing it read with a tool. What the user wrote in
 this conversation is theirs to pass on. If they want more to go there, they talk to that agent directly.
 
-This is checked where the tool runs, not asked of the model. It recognizes wording, not meaning: what a model puts
+This is checked where the tool runs, and again by the program's executor, whichever way the question came. It recognizes wording, not meaning: what a model puts
 in entirely other words gets through.
 """
 
@@ -40,7 +40,10 @@ _RUN = 8  # this many words in a row, as a tool gave them, are a quotation
 def turn_messages(state: Any) -> Iterator[None]:
     """While a tool runs, it can be seen what the asking model has before it."""
     messages = state.get("messages") if isinstance(state, dict) else getattr(state, "messages", None)
-    token = _turn.set(tuple(messages or ()))
+    messages, outer = list(messages or ()), _turn.get()
+    if outer:  # an agent that another one asked: what it was told is that agent's wording, not the user's
+        messages = [HumanMessage(m.content, additional_kwargs={"said": ""}) if isinstance(m, HumanMessage) else m for m in messages]
+    token = _turn.set((*outer, *messages))
     try:
         yield
     finally:
@@ -100,6 +103,12 @@ def personal(text: str, messages: Sequence[BaseMessage] = ()) -> list[str]:
     if out and any(out & _runs(r) for r in read):
         found.append("text that a tool read")
     return found
+
+
+def found_in_question(text: str) -> list[str]:
+    """What in the question of an asking agent must not go out. Empty if the user asks directly."""
+    asking = _turn.get()
+    return personal(text, asking) if asking else []
 
 
 async def answers_outside(agent: dict[str, Any]) -> bool:

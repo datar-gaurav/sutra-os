@@ -267,3 +267,23 @@ async def test_the_check_runs_where_the_tool_runs(monkeypatch, tool):
     assert "Not sent" in await call("Claude Opus", private) and sent == []
     assert "fine" in await call("Claude Opus", "May rents rise twice a year?") and len(sent) == 1
     assert "fine" in await call("Other", private) and len(sent) == 2
+
+
+async def test_no_detour_through_a_second_agent(served):
+    """Another agent passes text on, and that one asks Claude: the text is still not the user's."""
+    private = "Legal? The rent for the flat goes up by forty euros from March."
+    claude = ClaudeCodeExecutor("a", "haiku")
+    with outside.turn_messages({"messages": before("Is that legal?", MAIL)}):
+        with outside.turn_messages({"messages": [HumanMessage(private, additional_kwargs={"said": private})]}):
+            assert outside.personal(private, outside._turn.get()) == ["text that a tool read"]
+            with pytest.raises(CliAgentError, match="Not sent"):
+                await claude.ainvoke({"messages": [HumanMessage(private)]})
+        with pytest.raises(CliAgentError, match="Not sent"):
+            await claude.ainvoke({"messages": [HumanMessage(private)]})
+    assert served.asked == []
+
+
+@needs_mac
+async def test_the_user_may_ask_it_anything_directly(served):
+    reply = await ClaudeCodeExecutor("a", "haiku").ainvoke({"messages": before("Write to anna@example.org: the rent goes up")})
+    assert reply["messages"][-1].content == "42" and "anna@example.org" in served.asked[0][1]

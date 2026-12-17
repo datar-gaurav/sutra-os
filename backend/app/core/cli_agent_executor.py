@@ -31,7 +31,7 @@ import httpx
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage
 
 from app.config import settings
-from app.core.outside import CLI_PROVIDERS, said_by_user  # noqa: F401
+from app.core.outside import found_in_question, CLI_PROVIDERS, said_by_user  # noqa: F401
 from app.core.redact import redact_text
 
 logger = logging.getLogger(__name__)
@@ -214,6 +214,8 @@ class CliAgentExecutor:
     def _request_body(self, messages: list[BaseMessage]) -> dict:
         if chat_only():
             _, prompt = render_prompt(question_only(messages))
+            if found := found_in_question(prompt):
+                raise CliAgentError(f"Not sent to {self.label}: the question contains {', '.join(found)}.")
             return {"prompt": prompt, "system_prompt": redact_text(self.system_prompt.strip()), "model": self.model}
         extra_system, prompt = render_prompt(messages)
         system = "\n\n".join(p for p in (self.system_prompt.strip(), extra_system) if p)
