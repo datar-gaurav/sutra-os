@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 5
 KEEP_DONE = timedelta(days=7)
+_LONGEST_WAIT = timedelta(hours=6)
 _POLL_SECONDS = 1.0
 _EMPTY_POLL_SECONDS = 30.0
 _LEADER_LOCK = 0x5355_5452  # "SUTR"
@@ -43,6 +44,7 @@ class JobKind:
     idle_setting: str       # setting holding the quiet period required first
     batch: int = 1          # most jobs of one group handled together
     uses_llm: bool = True   # deferred further while memory is tight
+    attempts: int = MAX_ATTEMPTS  # 14 go on for about two days
 
 
 KINDS: dict[str, JobKind] = {}
@@ -297,8 +299,8 @@ class JobRunner:
                     continue
                 job.attempts += 1
                 job.last_error = f"{type(error).__name__}: {error}"[:500]
-                job.not_before = now + timedelta(seconds=30 * 2**job.attempts)
-                if job.attempts >= MAX_ATTEMPTS:
+                job.not_before = now + min(timedelta(seconds=30 * 2**job.attempts), _LONGEST_WAIT)
+                if job.attempts >= KINDS[job.kind].attempts:
                     job.status = "failed"
                     self.stats["failed"] += 1
             await db.commit()

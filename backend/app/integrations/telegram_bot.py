@@ -1,4 +1,5 @@
 """Telegram Bot integration using python-telegram-bot."""
+import hashlib
 import logging
 import re
 import asyncio
@@ -34,6 +35,15 @@ from app.core.conversation_window import get_windowed_history
 logger = logging.getLogger(__name__)
 
 
+def _usable(token: str) -> str:
+    """Nothing instead of a token that became known. Everything that reaches Telegram asks here first."""
+    blocked = {b.strip().lower() for b in settings.telegram_blocked_tokens.split(",") if b.strip()}
+    if token and hashlib.sha256(token.strip().encode()).hexdigest() in blocked:
+        logger.warning("Telegram is off: its bot token became known. Enter a new one from BotFather in Settings, then restart.")
+        return ""
+    return token
+
+
 async def get_telegram_bot_token() -> str:
     """Return the Telegram bot token, preferring the DB vault over the .env setting."""
     try:
@@ -43,10 +53,10 @@ async def get_telegram_bot_token() -> str:
         async with async_session_factory() as db:
             row = await db.get(EnvVar, "TELEGRAM_BOT_TOKEN")
             if row and row.value:
-                return decrypt_secret(row.value)
+                return _usable(decrypt_secret(row.value))
     except Exception:
         pass
-    return settings.telegram_bot_token
+    return _usable(settings.telegram_bot_token)
 
 def escape_markdown(text: str | Any) -> str:
     """Escape Telegram MarkdownV2 special characters.

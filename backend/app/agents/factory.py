@@ -25,6 +25,7 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import BaseTool
 from langgraph.prebuilt import ToolNode, create_react_agent
 
+from app.agents import tools_on_demand
 from app.core import execution_profile as ep
 from app.core.execution_profile import (
     PrivacyViolation,
@@ -33,10 +34,12 @@ from app.core.execution_profile import (
     guard_tools,
     is_private,
     profile_scope,
+    tools_limited,
 )
 from app.core.llm_registry import llm_registry
-from app.core.token_guard import get_context_limit, trim_messages_to_fit
+from app.core.token_guard import estimate_tokens, get_context_limit, trim_messages_to_fit
 from app.core.turn_run import TurnRun
+from app.core.usage_tracker import tokens_per_minute
 from app.skills.loader import LoadedSkill
 from app.tools.registry import get_tools_by_ids
 
@@ -167,11 +170,27 @@ def build_agent_shell(agent_config: dict[str, Any]) -> AgentShell:
     )
 
 
+def _tools(shell: AgentShell, tool_ids: list[str]) -> list[BaseTool]:
+    return guard_tools(
+        # Memory tools come as a set, so filter again after they are built.
+        [t for t in get_tools_by_ids(tool_ids, agent_id=shell.agent_id)
+         if allowed_tool_ids([t.name], shell.agent_config)],
+        shell.agent_config,
+    )
+
+
+def standing_tokens(shell: AgentShell) -> int:
+    """Roughly what every request of this agent holds besides the conversation: instructions and tools."""
+    ids = allowed_tool_ids(list(dict.fromkeys([*shell.base_tool_ids, "ask_agent"])), shell.agent_config)
+    return estimate_tokens(shell.base_prompt) + (tools_on_demand.estimate(_tools(shell, ids)) if ids else 0)
+
+
 def build_executor_for_turn(
     shell: AgentShell,
     loaded_skills: list[LoadedSkill] | None = None,
     llm_override: Any | None = None,
     provider_override: str | None = None,
+    model_override: str | None = None,
     checkpointer: Any | None = None,
     tool_hook: Any | None = None,
 ):
@@ -186,6 +205,7 @@ def build_executor_for_turn(
             per-request LLM here (resolved via smart routing).
         provider_override: Provider name for the override LLM — used to check
             tool-calling support and pick the trimming context limit.
+        model_override: Its model name, for the same limit.
         checkpointer: Keeps this turn's messages, so a retry needn't repeat tools.
         tool_hook: Wraps every tool call (LangGraph's awrap_tool_call), for durable runs.
 
@@ -227,16 +247,17 @@ def build_executor_for_turn(
     if not supports_tools:
         return _build_simple_chain(llm, final_prompt)
 
-    tools: list[BaseTool] = guard_tools(
-        # Memory tools come as a set, so filter again after they are built.
-        [t for t in get_tools_by_ids(tool_ids, agent_id=shell.agent_id)
-         if allowed_tool_ids([t.name], shell.agent_config)],
-        shell.agent_config,
-    )
+    tools = _tools(shell, tool_ids)
     max_context = (
-        get_context_limit(provider, shell.agent_config.get("llm_model", "")) or shell.max_context
+        get_context_limit(provider, model_override or shell.agent_config.get("llm_model", "")) or shell.max_context
     )
+    # What the provider takes in a minute has to hold the tools as well.
+    per_minute = tokens_per_minute(provider, model_override or shell.agent_config.get("llm_model", ""))
+    if per_minute:
+        max_context = min(max_context, max(int(per_minute * 0.8) - tools_on_demand.estimate(tools), 1000))
     trimming_prompt = _make_trimming_prompt(final_prompt, max_context)
+    if not tools_limited():  # a limited turn has few tools, and may call no others
+        llm, tools = tools_on_demand.offered(llm, tools)
 
     return create_react_agent(
         model=llm,

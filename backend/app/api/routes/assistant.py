@@ -25,6 +25,9 @@ class Defaults(BaseModel):
     typed_agent_id: str | None = None
     voice_agent_id: str | None = None
     voice_cloud_allowed: bool | None = None
+    # "local" or "cloud": the agent last chosen there
+    typed_where: Literal["local", "cloud"] | None = None
+    voice_where: Literal["local", "cloud"] | None = None
 
 
 async def _about(db: AsyncSession, agent_id: str | None) -> dict | None:
@@ -38,8 +41,23 @@ async def _about(db: AsyncSession, agent_id: str | None) -> dict | None:
             "purpose": purpose.name if purpose else None}
 
 
+async def _choices(db: AsyncSession, way: str) -> dict:
+    """For typed messages or voice: the agent on this Mac and the one that may use the cloud."""
+    other = "voice" if way == "typed" else "typed"
+    out: dict[str, dict | None] = {"local": None, "cloud": None}
+    for side in out:
+        # The last choice, then whatever answers now here or there.
+        for key in (f"{way}_{side}_agent", f"default_{way}_agent", f"{other}_{side}_agent", f"default_{other}_agent"):
+            agent = await _about(db, sys_settings.get(key))
+            if agent and agent["private"] == (side == "local"):
+                out[side] = agent
+                break
+    return out
+
+
 async def _defaults(db: AsyncSession) -> dict:
     return {
+        "choices": {"typed": await _choices(db, "typed"), "voice": await _choices(db, "voice")},
         "version": 1,
         "typed": await _about(db, sys_settings.get("default_typed_agent")),
         "voice": await _about(db, sys_settings.get("default_voice_agent")),
@@ -58,6 +76,12 @@ async def set_defaults(payload: Defaults, db: AsyncSession = Depends(get_db), ca
     if caller.via != "session":
         raise HTTPException(403, "Sign in to Sutra to change this; an API key can't.")
     given = payload.model_dump(exclude_unset=True)
+    for way in ("typed", "voice"):
+        if where := given.pop(f"{way}_where", None):
+            agent = (await _choices(db, way))[where]
+            if agent is None:
+                raise HTTPException(404, "Choose an agent " + ("that is private to this Mac" if where == "local" else "that may use the cloud") + " first.")
+            given[f"{way}_agent_id"] = agent["agent_id"]
     cloud = given.get("voice_cloud_allowed", sys_settings.get("voice_cloud_allowed")) is True
     for field in ("typed_agent_id", "voice_agent_id"):
         if given.get(field) and await _about(db, given[field]) is None:
@@ -69,5 +93,9 @@ async def set_defaults(payload: Defaults, db: AsyncSession = Depends(get_db), ca
     names: dict[str, Literal["default_typed_agent", "default_voice_agent", "voice_cloud_allowed"]] = {
         "typed_agent_id": "default_typed_agent", "voice_agent_id": "default_voice_agent",
         "voice_cloud_allowed": "voice_cloud_allowed"}
-    await sys_settings.update(db, {names[k]: v for k, v in given.items()})
+    update = {names[k]: v for k, v in given.items()}
+    for way in ("typed", "voice"):
+        if chosen := await _about(db, given.get(f"{way}_agent_id")):
+            update[f"{way}_{'local' if chosen['private'] else 'cloud'}_agent"] = chosen["agent_id"]
+    await sys_settings.update(db, update)
     return await _defaults(db)

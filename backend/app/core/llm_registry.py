@@ -160,8 +160,13 @@ class LLMRegistry:
         temperature: float = 0.7,
         max_tokens: int = 4096,
         streaming: bool = True,
+        patient: bool = True,
     ):
-        """Create a LangChain chat model instance for the given provider/model."""
+        """Create a LangChain chat model instance for the given provider/model.
+
+        ``patient``: wait out a busy provider. Not when another model can answer instead.
+        """
+        waiting: dict[str, Any] = {} if patient else {"max_retries": 0}
         # Tags keep the endpoint name, so usage and limits are tracked per endpoint.
         tags = [f"provider:{provider}", f"model:{model}"]
         ptype = self.provider_type(provider)
@@ -197,6 +202,7 @@ class LLMRegistry:
                 max_tokens=max_tokens,
                 streaming=streaming,
                 tags=tags,
+                **waiting,
             )
         elif ptype == "anthropic":
             api_key = self._get_api_key(provider, settings.anthropic_api_key)
@@ -206,6 +212,7 @@ class LLMRegistry:
                 max_tokens=max_tokens,
                 streaming=streaming,
                 tags=tags,
+                **waiting,
             )
             if not _ANTHROPIC_NO_TEMP_RE.search(model):
                 anthropic_kwargs["temperature"] = temperature
@@ -218,6 +225,7 @@ class LLMRegistry:
                 temperature=temperature,
                 max_output_tokens=max_tokens,
                 tags=tags,
+                **waiting,
             )
         elif ptype == "groq":
             api_key = self._get_api_key(provider, settings.groq_api_key)
@@ -227,6 +235,7 @@ class LLMRegistry:
                 temperature=temperature,
                 max_tokens=max_tokens,
                 tags=tags,
+                **waiting,
             )
         elif ptype == "openrouter":
             api_key = self._get_api_key(provider, settings.openrouter_api_key)
@@ -242,6 +251,7 @@ class LLMRegistry:
                     "X-Title": "Sutra AI Orchestrator",
                 },
                 tags=tags,
+                **waiting,
             )
         elif ptype == "perplexity":
             api_key = self._get_api_key(provider, settings.perplexity_api_key)
@@ -253,6 +263,7 @@ class LLMRegistry:
                 max_tokens=max_tokens,
                 streaming=streaming,
                 tags=tags,
+                **waiting,
             )
         elif ptype == "clod":
             api_key = self._get_api_key(provider, settings.clod_api_key)
@@ -264,6 +275,7 @@ class LLMRegistry:
                 max_tokens=max_tokens,
                 streaming=streaming,
                 tags=tags,
+                **waiting,
             )
         elif ptype == "nvidia_nim":
             api_key = self._get_api_key(provider, settings.nvidia_nim_api_key)
@@ -275,6 +287,7 @@ class LLMRegistry:
                 max_tokens=max_tokens,
                 streaming=streaming,
                 tags=tags,
+                **waiting,
             )
         elif ptype == "openai_compatible":
             api_key = self._get_api_key(provider)
@@ -289,7 +302,7 @@ class LLMRegistry:
                 timeout=httpx.Timeout(limit, connect=5.0),
                 stream_chunk_timeout=limit,
                 # Retries would multiply that wait. Sutra retries and falls back itself.
-                max_retries=0 if is_local_url(base_url) else 2,
+                max_retries=0 if is_local_url(base_url) or not patient else 2,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 streaming=streaming,

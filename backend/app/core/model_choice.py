@@ -53,7 +53,7 @@ def alternatives(info: dict[str, Any], failed: Collection[Model] | None = None) 
 def why(error: BaseException) -> str:
     """Why a model gave up, in our own words. The provider's text may hold anything, so it isn't passed on."""
     status = getattr(error, "status_code", None) or getattr(error, "code", None)
-    return {404: GONE, 401: KEY, 403: KEY, 429: FULL}.get(status, FAILED) if isinstance(status, int) else FAILED
+    return {404: GONE, 410: GONE, 401: KEY, 403: KEY, 429: FULL}.get(status, FAILED) if isinstance(status, int) else FAILED
 
 
 def describe(used: Model, wanted: Model, failed: dict[Model, str]) -> dict[str, Any]:

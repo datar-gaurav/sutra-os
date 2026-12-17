@@ -450,8 +450,8 @@ async def list_available_models():
         ]
     if settings.groq_api_key:
         available += [
-            {"provider": "groq", "model": "moonshotai/kimi-k2-instruct", "label": "Kimi K2 (Groq)"},
-            {"provider": "groq", "model": "llama-3.1-8b-instant", "label": "Llama 3.1 8B (Groq)"},
+            {"provider": "groq", "model": "qwen/qwen3.8-27b", "label": "Qwen 3.8 27B (Groq)"},
+            {"provider": "groq", "model": "openai/gpt-oss-20b", "label": "GPT-OSS 20B (Groq)"},
         ]
     return available
 
@@ -459,7 +459,7 @@ async def list_available_models():
 class InsightsRequest(BaseModel):
     niche_id: str | None = None
     provider: str = "groq"
-    model: str = "moonshotai/kimi-k2-instruct"
+    model: str = "qwen/qwen3.8-27b"
     queued_titles: list[str] = []
     tracked_keywords: list[str] = []
 

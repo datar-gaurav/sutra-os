@@ -286,6 +286,11 @@ async def test_smart_routing_moves_on_without_repeating_the_tool(env, failure):
     env.main.script = [[TOOL_CALL], failure] if failure == 503 else [failure, failure]
     env.backup.script = [[text("from backup")]]
     aid = await env.agent(purpose_id="p")
+
+    async def no_others(*_a):
+        return False
+
+    env.mp.setattr(orch_mod, "others_can_answer", no_others)
     chunks = [c async for c in orchestrator.stream_message(aid, "hi", db=object())]
     assert [c.get("instead_of") for c in chunks if c["type"] == "model"] == [None, {"provider": "guard-main", "model": "m"}]
     assert said(chunks) == "from backup" and len(env.sent) == (1 if failure == 503 else 0)

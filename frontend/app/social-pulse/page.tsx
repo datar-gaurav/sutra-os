@@ -9,7 +9,7 @@ const PROVIDER_MODELS: Record<string, { model: string; label: string }[]> = {
   anthropic:   [{ model: "claude-haiku-4-5-20251001", label: "Claude Haiku 4.5" }, { model: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" }],
   openai:      [{ model: "gpt-4o-mini", label: "GPT-4o Mini" }, { model: "gpt-4o", label: "GPT-4o" }],
   google:      [{ model: "gemini-2.5-flash", label: "Gemini 2.5 Flash" }, { model: "gemini-1.5-flash", label: "Gemini 1.5 Flash" }],
-  groq:        [{ model: "moonshotai/kimi-k2-instruct", label: "Kimi K2 (Groq)" }, { model: "llama-3.1-8b-instant", label: "Llama 3.1 8B (Groq)" }],
+  groq:        [{ model: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B (Groq)" }, { model: "openai/gpt-oss-20b", label: "GPT-OSS 20B (Groq)" }],
   ollama:      [{ model: "llama3.2", label: "Llama 3.2 (Ollama)" }, { model: "mistral", label: "Mistral (Ollama)" }],
   openrouter:  [{ model: "openai/gpt-4o-mini", label: "GPT-4o Mini (OpenRouter)" }],
 };

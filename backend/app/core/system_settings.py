@@ -31,6 +31,22 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "type": "str", "group": "Assistant", "label": "Default Agent for Voice",
         "description": "Agent ID", "default": "",
     },
+    "typed_local_agent": {
+        "type": "str", "group": "Assistant", "label": "Typed Messages: Agent on This Mac",
+        "description": "Agent ID, kept for switching back", "default": "",
+    },
+    "typed_cloud_agent": {
+        "type": "str", "group": "Assistant", "label": "Typed Messages: Cloud Agent",
+        "description": "Agent ID, kept for switching back", "default": "",
+    },
+    "voice_local_agent": {
+        "type": "str", "group": "Assistant", "label": "Voice: Agent on This Mac",
+        "description": "Agent ID, kept for switching back", "default": "",
+    },
+    "voice_cloud_agent": {
+        "type": "str", "group": "Assistant", "label": "Voice: Cloud Agent",
+        "description": "Agent ID, kept for switching back", "default": "",
+    },
     "voice_cloud_allowed": {
         "type": "bool", "group": "Assistant", "label": "Cloud Models for Voice",
         "description": "What you say may go to the voice agent's cloud model", "default": False,
@@ -184,6 +200,11 @@ SETTINGS_SCHEMA: dict[str, dict] = {
     "memory_extraction_mode": {
         "type": "str", "group": "Memory", "label": "Memory Extraction",
         "description": "'deferred' (when idle), 'immediate' (after every reply) or 'off'",
+    },
+    "memory_purpose": {
+        "type": "str", "group": "Memory", "label": "Models That Write Memories",
+        "description": "Purpose ID. Empty: the agent's own models. Private agents always use their own",
+        "default": "",
     },
     "background_idle_seconds": {
         "type": "int", "group": "Memory", "label": "Idle Time Before Background Work (s)",

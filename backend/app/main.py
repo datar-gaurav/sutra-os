@@ -200,33 +200,12 @@ async def lifespan(app: FastAPI):
 
     # Load LLM providers from DB into registry (needed before agents are restored)
     try:
-        from app.core.llm_registry import llm_registry
         from app.core.vault import decrypt_secret
+        from app.core.provider_sync import load_providers
         from app.db.session import async_session_factory
-        from app.models.llm_provider import LLMProvider
-        from sqlalchemy import select as sa_select
+
         async with async_session_factory() as db:
-            result = await db.execute(
-                sa_select(LLMProvider)
-                .where(LLMProvider.is_enabled == True)  # noqa: E712
-                .order_by(LLMProvider.created_at, LLMProvider.id)
-            )
-            for p in result.scalars().all():
-                api_key = ""
-                if p.api_key_encrypted:
-                    try:
-                        api_key = decrypt_secret(p.api_key_encrypted)
-                    except Exception:
-                        pass
-                llm_registry.register_provider(
-                    name=p.name,
-                    provider_type=p.provider_type,
-                    api_key=api_key,
-                    base_url=p.base_url or "",
-                    supports_tool_calling=p.supports_tool_calling,
-                    is_default=p.is_default,
-                    context_window=p.context_window,
-                )
+            await load_providers(db)
         logger.info("✅ LLM providers loaded into registry.")
     except Exception as e:
         logger.warning(f"LLM provider registry load skipped: {e}")
@@ -363,7 +342,7 @@ async def lifespan(app: FastAPI):
                         "You are Forge, an autonomous software engineer built into Sutra.\n"
                         "When a user asks you to implement a feature:\n"
                         "1. Call forge_start with the repo_url, description, and optionally llm_provider/llm_model\n"
-                        "   (default: groq/qwen/qwen3-32b)\n"
+                        "   (default: groq/qwen/qwen3.8-27b)\n"
                         "2. Wait for plan approval from the user\n"
                         "3. After plan approval, call forge_execute_plan (this also runs tests)\n"
                         "4. Call forge_create_pr to commit, push, and open a PR\n"
@@ -371,7 +350,7 @@ async def lifespan(app: FastAPI):
                         "Always keep the user informed of progress. Ask for repo if not provided."
                     ),
                     llm_provider="groq",
-                    llm_model="qwen/qwen3-32b",
+                    llm_model="qwen/qwen3.8-27b",
                     temperature=0.2,
                     max_tokens=4096,
                     enabled_tools=[
@@ -390,7 +369,7 @@ async def lifespan(app: FastAPI):
                     "You are Forge, an autonomous software engineer built into Sutra.\n"
                     "When a user asks you to implement a feature:\n"
                     "1. Call forge_start with the repo_url, description, and optionally llm_provider/llm_model\n"
-                    "   (default: groq/qwen/qwen3-32b)\n"
+                    "   (default: groq/qwen/qwen3.8-27b)\n"
                     "2. Wait for plan approval from the user\n"
                     "3. After plan approval, call forge_execute_plan (this also runs tests)\n"
                     "4. Call forge_create_pr to commit, push, and open a PR\n"
@@ -456,7 +435,7 @@ async def lifespan(app: FastAPI):
                     description="Self-improving platform agent. Analyzes errors, performance, and competitors daily.",
                     system_prompt=evolve_prompt,
                     llm_provider="groq",
-                    llm_model="qwen/qwen3-32b",
+                    llm_model="qwen/qwen3.8-27b",
                     temperature=0.3,
                     max_tokens=4096,
                     enabled_tools=evolve_tools,
@@ -510,7 +489,7 @@ async def lifespan(app: FastAPI):
                     description="Expert email triage assistant. Prioritizes unread messages, handles junk/unsubscribes, and drafts responses via Telegram.",
                     system_prompt=ink_prompt,
                     llm_provider="groq",
-                    llm_model="qwen/qwen3-32b",
+                    llm_model="qwen/qwen3.8-27b",
                     temperature=0.2,
                     max_tokens=4096,
                     enabled_tools=ink_tools,
@@ -563,7 +542,7 @@ async def lifespan(app: FastAPI):
                     description="Expert daily planner. Schedules tasks in Google Calendar based on priority, handles recurring events, and sends Telegram summaries.",
                     system_prompt=flux_prompt,
                     llm_provider="groq",
-                    llm_model="qwen/qwen3-32b",
+                    llm_model="qwen/qwen3.8-27b",
                     temperature=0.2,
                     max_tokens=4096,
                     enabled_tools=flux_tools,
@@ -720,25 +699,14 @@ async def lifespan(app: FastAPI):
         from app.models.rate_limit import ModelRateLimit
         from sqlalchemy import select
 
+        # What Groq itself reports for the free tier (December 2026). Only a starting point: Settings decide.
         GROQ_RATE_LIMITS = [
-            {"model": "allam-2-7b",                                  "requests_per_minute": 30, "requests_per_day": 7000,  "tokens_per_minute": 6000,  "tokens_per_day": 500000},
-            {"model": "canopylabs/orpheus-arabic-saudi",             "requests_per_minute": 10, "requests_per_day": 100,   "tokens_per_minute": 1200,  "tokens_per_day": 3600},
-            {"model": "canopylabs/orpheus-v1-english",               "requests_per_minute": 10, "requests_per_day": 100,   "tokens_per_minute": 1200,  "tokens_per_day": 3600},
-            {"model": "groq/compound",                               "requests_per_minute": 30, "requests_per_day": 250,   "tokens_per_minute": 70000, "tokens_per_day": None},
-            {"model": "groq/compound-mini",                          "requests_per_minute": 30, "requests_per_day": 250,   "tokens_per_minute": 70000, "tokens_per_day": None},
-            {"model": "llama-3.1-8b-instant",                        "requests_per_minute": 30, "requests_per_day": 14400, "tokens_per_minute": 6000,  "tokens_per_day": 500000},
-            {"model": "llama-3.3-70b-versatile",                     "requests_per_minute": 30, "requests_per_day": 1000,  "tokens_per_minute": 12000, "tokens_per_day": 100000},
-            {"model": "meta-llama/llama-4-scout-17b-16e-instruct",   "requests_per_minute": 30, "requests_per_day": 1000,  "tokens_per_minute": 30000, "tokens_per_day": 500000},
-            {"model": "meta-llama/llama-prompt-guard-2-22m",         "requests_per_minute": 30, "requests_per_day": 14400, "tokens_per_minute": 15000, "tokens_per_day": 500000},
-            {"model": "meta-llama/llama-prompt-guard-2-86m",         "requests_per_minute": 30, "requests_per_day": 14400, "tokens_per_minute": 15000, "tokens_per_day": 500000},
-            {"model": "moonshotai/kimi-k2-instruct",                 "requests_per_minute": 60, "requests_per_day": 1000,  "tokens_per_minute": 10000, "tokens_per_day": 300000},
-            {"model": "moonshotai/kimi-k2-instruct-0905",            "requests_per_minute": 60, "requests_per_day": 1000,  "tokens_per_minute": 10000, "tokens_per_day": 300000},
-            {"model": "openai/gpt-oss-120b",                        "requests_per_minute": 30, "requests_per_day": 1000,  "tokens_per_minute": 8000,  "tokens_per_day": 200000},
-            {"model": "openai/gpt-oss-20b",                         "requests_per_minute": 30, "requests_per_day": 1000,  "tokens_per_minute": 8000,  "tokens_per_day": 200000},
-            {"model": "openai/gpt-oss-safeguard-20b",               "requests_per_minute": 30, "requests_per_day": 1000,  "tokens_per_minute": 8000,  "tokens_per_day": 200000},
-            {"model": "qwen/qwen3-32b",                             "requests_per_minute": 60, "requests_per_day": 1000,  "tokens_per_minute": 6000,  "tokens_per_day": 500000},
-            {"model": "whisper-large-v3",                            "requests_per_minute": 20, "requests_per_day": 2000,  "tokens_per_minute": None,  "tokens_per_day": None},
-            {"model": "whisper-large-v3-turbo",                      "requests_per_minute": 20, "requests_per_day": 2000,  "tokens_per_minute": None,  "tokens_per_day": None},
+            {"model": "qwen/qwen3.8-27b",             "requests_per_minute": 30, "requests_per_day": 100,  "tokens_per_minute": 7000, "tokens_per_day": None},
+            {"model": "openai/gpt-oss-120b",          "requests_per_minute": 30, "requests_per_day": 100,  "tokens_per_minute": 8000, "tokens_per_day": 200000},
+            {"model": "openai/gpt-oss-20b",           "requests_per_minute": 30, "requests_per_day": 100,  "tokens_per_minute": 8000, "tokens_per_day": 200000},
+            {"model": "openai/gpt-oss-safeguard-20b", "requests_per_minute": 30, "requests_per_day": 100,  "tokens_per_minute": 8000, "tokens_per_day": 200000},
+            {"model": "whisper-large-v3",             "requests_per_minute": 20, "requests_per_day": 2000, "tokens_per_minute": None, "tokens_per_day": None},
+            {"model": "whisper-large-v3-turbo",       "requests_per_minute": 20, "requests_per_day": 2000, "tokens_per_minute": None, "tokens_per_day": None},
         ]
 
         async with async_session_factory() as db:
@@ -749,13 +717,7 @@ async def lifespan(app: FastAPI):
                         ModelRateLimit.model == rl_data["model"],
                     )
                 )
-                existing = result.scalars().first()
-                if existing:
-                    existing.requests_per_minute = rl_data["requests_per_minute"]
-                    existing.requests_per_day = rl_data["requests_per_day"]
-                    existing.tokens_per_minute = rl_data["tokens_per_minute"]
-                    existing.tokens_per_day = rl_data["tokens_per_day"]
-                else:
+                if not result.scalars().first():  # a changed limit stays changed
                     db.add(ModelRateLimit(provider="groq", **rl_data))
             await db.commit()
         logger.info(f"✅ Groq rate limits seeded ({len(GROQ_RATE_LIMITS)} models).")

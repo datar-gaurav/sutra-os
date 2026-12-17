@@ -244,3 +244,38 @@ async def test_only_a_turn_on_a_local_model_holds_local_work_back(world, monkeyp
         turn.uses(True)
         assert (gate.active, gate.background_runs) == (0, 1)
     assert gate.background_runs == 0
+
+
+async def test_this_mac_or_the_cloud_in_one_step(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from app.api.routes import assistant
+    agents = {"here": True, "there": False}
+    values = {"default_typed_agent": "there", "default_voice_agent": "here"}
+
+    async def about(_db, agent_id):
+        return {"agent_id": agent_id, "name": agent_id, "private": agents[agent_id]} if agent_id in agents else None
+
+    async def update(_db, given):
+        values.update(given)
+
+    monkeypatch.setattr(assistant, "_about", about)
+    monkeypatch.setattr(sys_settings, "get", values.get)
+    monkeypatch.setattr(sys_settings, "update", update)
+    caller = SimpleNamespace(via="session")
+
+    async def put(**given):
+        return await assistant.set_defaults(assistant.Defaults(**given), None, caller)
+
+    assert (await put(typed_where="local"))["typed"]["agent_id"] == "here"
+    assert (await put(typed_where="cloud"))["typed"]["agent_id"] == "there"  # remembered
+    with pytest.raises(HTTPException) as refused:
+        await put(voice_where="cloud")
+    assert refused.value.status_code == 422 and values["default_voice_agent"] == "here"
+    assert (await put(voice_where="cloud", voice_cloud_allowed=True))["voice"]["agent_id"] == "there"
+    agents.pop("here")
+    with pytest.raises(HTTPException) as refused:
+        await put(typed_where="local")
+    assert refused.value.status_code == 404

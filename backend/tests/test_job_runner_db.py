@@ -122,7 +122,7 @@ async def test_preempted_job_is_rescheduled_and_not_duplicated(env):
 async def test_failure_backs_off_then_gives_up(env):
     use_llm(env, FakeLLM(error=ConnectionError("refused")))
     await add_turns(env, 1)
-    for attempt in range(1, jr.MAX_ATTEMPTS + 1):
+    for attempt in range(1, jr.KINDS["memory_extract"].attempts + 1):
         assert await env.runner.run_once()
         [job] = await rows(env, BackgroundJob)
         assert job.attempts == attempt and "ConnectionError" in job.last_error

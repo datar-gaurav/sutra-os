@@ -86,6 +86,8 @@ class Settings(BaseSettings):
 
     # Telegram
     telegram_bot_token: str = ""
+    # SHA-256 of tokens that became known. Telegram stays off with them, and works again with a new one.
+    telegram_blocked_tokens: str = ""
     telegram_default_chat_id: str = ""  # Default chat/user ID for proactive agent messages
 
     # Security — both MUST be set via environment / .env
@@ -132,7 +134,7 @@ class Settings(BaseSettings):
     forge_max_concurrent: int = 1             # max parallel forge requests
     forge_workspace_root: str = "/tmp/sutra-forge"  # temp clone directory
     forge_default_provider: str = "groq"      # default LLM provider for forge coding
-    forge_default_model: str = "qwen/qwen3-32b"  # default LLM model for forge coding
+    forge_default_model: str = "qwen/qwen3.8-27b"  # default LLM model for forge coding
     forge_recursion_limit: int = 25           # LangGraph step limit for coding agent
     forge_rate_limit_max_retries: int = 5     # max retries on rate-limit errors
     forge_rate_limit_base_delay: float = 2.0  # base delay (seconds) for exponential backoff
@@ -241,7 +243,7 @@ class Settings(BaseSettings):
     # stays cacheable between steps.
     conversation_window_step: int = 10
     summary_llm_provider: str = "groq"
-    summary_llm_model: str = "llama-3.1-8b-instant"
+    summary_llm_model: str = "openai/gpt-oss-20b"
     summary_cache_ttl: int = 3600         # 1 hour
 
     # More tools that only read (see app/core/read_only_tools.py), comma-separated.
