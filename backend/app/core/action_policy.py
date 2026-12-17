@@ -53,7 +53,7 @@ def _table(**classes: str) -> dict[str, str]:
 _LISTED = _table(
     note="save_memory memory_promote memory_forget create_task update_task update_goal_progress",
     contained="ask_agent discuss_with_agent start_discussion request_approval request_goal_completion "
-              "evolve_submit_suggestion",
+              "evolve_submit_suggestion desktop_dry_run",  # the last one only asks the Mac what it would do
     local="memory_update decompose_task set_clipboard send_notification update_job_application forge_cancel "
           "smart_organizer_record_feedback smart_organizer_test_rules",
     external="send_email draft_email read_emails send_telegram_message slack_post_message call_webhook "
@@ -141,6 +141,10 @@ def _scope(var: ContextVar, value: Any):
 
 def origin_scope(origin: str):
     return _scope(_origin, origin)
+
+
+def origin() -> str:
+    return _origin.get()
 
 
 def enforced_scope(on: bool = True):

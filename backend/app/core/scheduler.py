@@ -1130,6 +1130,8 @@ def start_scheduler():
                 scheduler.add_job(stays_local(counts.collect), trigger=IntervalTrigger(hours=1), id="proactive_counts", replace_existing=True)
             # Also when it is off: what was kept still has to go. Hourly, because a Mac rarely runs for a whole day.
             scheduler.add_job(stays_local(shadow.forget), trigger=IntervalTrigger(hours=1), id="proactive_forget", replace_existing=True)
+            from app.core.desktop import forget_desktop
+            scheduler.add_job(stays_local(forget_desktop), trigger=IntervalTrigger(hours=1), id="desktop_forget", replace_existing=True)
 
             # Scheduled check-ins — time from CHECKIN_CRON env var (America/Los_Angeles)
             pacific_tz = pytz.timezone("America/Los_Angeles")

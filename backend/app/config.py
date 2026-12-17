@@ -270,6 +270,9 @@ class Settings(BaseSettings):
     pattern_sources: str = ""
     confidential_workspaces: str = ""       # names of projects and repositories that are never counted, comma-separated
 
+    # ── Mac apps (S8, app/core/desktop.py) ─────────────────────────────────
+    desktop_mode: str = "off"               # off, or dry_run: the Mac says what it would do. There is no mode that acts
+
     # ── Repository reviews (S4, app/core/reviews.py) ───────────────────────
     review_enabled: bool = False            # nothing starts a review by itself, also when this is on
     review_worker_token: str = ""           # at least 32 characters, the same for scripts/review_worker

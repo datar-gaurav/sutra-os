@@ -76,7 +76,7 @@ OUTSIDE = {"execute_job_search", "run_h1b_quarterly_refresh", "run_evolve_compet
            "run_fleet_watchdog", "run_forge_queue", "refresh_social_pulse"}
 INSIDE = {"execute_workflow", "execute_job", "execute_batch_job", "execute_trigger", "expire_pending_approvals",
           "run_scheduled_checkins", "run_memory_maintenance", "run_evolve_daily_analysis", "run_alert_evaluation",
-          "run_project_compaction", "forget"}
+          "run_project_compaction", "forget", "forget_desktop"}
 
 
 def test_no_scheduled_job_leaves_a_private_deployment(env):
