@@ -313,6 +313,8 @@ class Settings(BaseSettings):
     local_embedding_query_prefix: str = "search_query: "
     local_embedding_document_prefix: str = "search_document: "
     embedding_query_timeout_ms: int = 250   # then fall back to keyword matching
+    # scripts/model_keeper.py. In Docker, Sutra learns from it how short the Mac's memory is.
+    model_keeper_url: str = ""
     embedding_idle_seconds: int = 2         # quiet time before embedding new memories
 
     # Embedding batcher

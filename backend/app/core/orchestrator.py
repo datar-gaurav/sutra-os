@@ -98,7 +98,7 @@ def _turn_hint() -> str:
 
 async def _fetch_memory_context(agent_id: str, query: str, db: AsyncSession) -> str:
     """Return a formatted string of critical, core, recalled and project memories."""
-    from app.core.memory_service import memory_service
+    from app.core.memory_service import MEMORY_NOTE, memory_service, origin
 
     # Fetched first and on its own: a failure below must not lose these, and a
     # failure here must not go unnoticed by the model.
@@ -144,8 +144,8 @@ async def _fetch_memory_context(agent_id: str, query: str, db: AsyncSession) -> 
             core_lines = [f"- {m.content}" for m in core_memories]
             sections.append("Core identity & knowledge:\n" + "\n".join(core_lines))
         if memories:
-            recall_lines = [f"- [{m.type}] {m.content}" for m in memories]
-            sections.append("Relevant memories from past interactions:\n" + "\n".join(recall_lines))
+            recall_lines = [f"- {m.content} ({origin(m)})" for m in memories]
+            sections.append(f"Memories from past interactions. {MEMORY_NOTE}\n" + "\n".join(recall_lines))
 
         return "\n\n".join(sections)
     except Exception as e:

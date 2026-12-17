@@ -17,7 +17,7 @@ def _db(vectors):
 
     class Db:
         async def execute(self, _stmt):
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+            return SimpleNamespace(all=lambda: rows)
 
     return Db()
 
@@ -26,7 +26,7 @@ def _db(vectors):
 async def test_search_modes(monkeypatch, mode, first):
     """Vectors blur exact names and numbers; keywords bring them back."""
     texts = {"near": "Invoice from the plumber", "code": "Invoice 4471 from Acme", "far": "User likes tea"}
-    memories = [SimpleNamespace(id=k, content=t, embedding=None, importance_score=0.5, decay_score=0.5)
+    memories = [SimpleNamespace(id=k, content=t, embedding=None, importance_score=0.5, created_at=None)
                 for k, t in texts.items()]
 
     async def embed(_text, kind="document"):

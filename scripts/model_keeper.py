@@ -8,7 +8,9 @@ Clients talk to the keeper instead of the model server:
 The first request that asks for something (not a GET) starts the server and waits for it. After ``idle_minutes`` without a
 request it is stopped. Models marked ``heavy`` never run side by side: the next one waits
 until the other has finished its answers, then takes its place. If there isn't enough
-memory, the request is refused with the reason instead of slowing the Mac down.
+memory, the request is refused with the reason instead of slowing the Mac down. While macOS
+reports memory pressure, a large model that nobody uses is stopped sooner: after
+``pressure_idle_minutes`` at a warning, almost at once when it is critical. An answer is never cut off.
 
 A server that someone else started is used, but never stopped. The keeper knows nothing
 about a provider: a model is a command, an address and a check (model_keeper.example.json).
@@ -62,6 +64,19 @@ def free_memory_gb() -> float | None:
         return None
 
 
+NORMAL, WARNING, CRITICAL = 1, 2, 4
+CRITICAL_IDLE_SECONDS = 15
+
+
+def memory_pressure() -> int:
+    """As macOS reports it: 1 normal, 2 warning, 4 critical; 1 if it doesn't say."""
+    try:
+        told = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True, timeout=5)
+        return int(told.stdout) or NORMAL
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return NORMAL
+
+
 def read_ahead(path: Path, wanted, readers: int = 4) -> list[threading.Thread]:
     """Bring a file into the system's file cache, in parallel. Takes no memory from programs, and it doesn't matter if it fails."""
     try:
@@ -100,6 +115,7 @@ class Model:
     heavy: bool = True
     light_paths: list[str] = field(default_factory=list)
     idle_minutes: float = 10
+    pressure_idle_minutes: float = 3
     keep_seconds: float = 0  # after its last answer another large model waits this long, so a conversation isn't cut by a job
     start_seconds: float = 180
     memory_gb: float = 0
@@ -138,11 +154,11 @@ class Model:
 
 
 class Keeper:
-    def __init__(self, config: dict, state_dir: Path, free_gb=free_memory_gb):
+    def __init__(self, config: dict, state_dir: Path, free_gb=free_memory_gb, pressure=memory_pressure):
         default = config.get("idle_minutes", 10)
         self.models = {n: Model(name=n, **{"idle_minutes": default, **m}) for n, m in config["models"].items()}
         self.wait_seconds = config.get("wait_seconds", 300)
-        self.state_dir, self.free_gb = state_dir, free_gb
+        self.state_dir, self.free_gb, self.pressure = state_dir, free_gb, pressure
         self.changed = threading.Condition()  # guards everything below and the models' fields
         self.heavy: Model | None = None  # who may use the memory for a large model
         self.closing = False
@@ -302,7 +318,15 @@ class Keeper:
             model.last_used = time.monotonic()
             self.changed.notify_all()
 
+    def _may_idle(self, model: Model, pressure: int) -> float:
+        """Seconds it may stay loaded without being used."""
+        usual = model.idle_minutes * 60
+        if not model.heavy or pressure < WARNING:
+            return usual
+        return min(usual, CRITICAL_IDLE_SECONDS if pressure >= CRITICAL else model.pressure_idle_minutes * 60)
+
     def unload_idle(self) -> None:
+        pressure = self.pressure()
         with self.changed:
             for model in self.models.values():
                 if model.process is None or model.starting or model.busy:
@@ -310,7 +334,9 @@ class Keeper:
                 if not self._alive(model):
                     log(f"{model.name}: ended by itself")
                     model.process = None
-                elif time.monotonic() - model.last_used >= model.idle_minutes * 60:
+                elif time.monotonic() - model.last_used >= self._may_idle(model, pressure):
+                    if pressure >= WARNING and model.heavy:
+                        log(f"{model.name}: memory is {'critical' if pressure >= CRITICAL else 'short'}")
                     self._stop(model)
                 else:
                     continue
@@ -318,6 +344,7 @@ class Keeper:
                     self.heavy = None
 
     def status(self) -> dict:
+        pressure = self.pressure()
         with self.changed:
             said = {}
             for m in self.models.values():
@@ -325,10 +352,10 @@ class Keeper:
                 state = "starting" if m.starting else "ready" if ours or m.answers() else "stopped"
                 said[m.name] = {
                     "state": state, "started_by_keeper": ours, "requests": m.busy,
-                    "unloads_in_seconds": max(0, round(m.idle_minutes * 60 - (time.monotonic() - m.last_used)))
+                    "unloads_in_seconds": max(0, round(self._may_idle(m, pressure) - (time.monotonic() - m.last_used)))
                     if ours and not m.busy and not m.starting else None,
                     "problem": m.last_error or None}
-        return {"version": 1, "models": said}
+        return {"version": 1, "models": said, "memory_pressure": pressure}
 
     def close(self) -> None:
         self.closing = True

@@ -203,7 +203,7 @@ async def _route_with_history(
 
         agent_row = await db.get(Agent, agent_id)
         if agent_row and not response.get("error"):
-            await save_explicit_fact(db, agent_row, message)
+            await save_explicit_fact(db, agent_row, message, conv_id)
             extract_immediately = await after_turn(
                 db, agent_row, message, response["output"], conv_id, project_id
             )

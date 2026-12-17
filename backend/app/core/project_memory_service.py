@@ -99,7 +99,7 @@ async def _search_project_memories(
         return []
 
     scored = await score_memories(db, query, list(memories))
-    top = [m for score, m in scored[:limit] if score > 0.05]
+    top = [m for _, m in scored[:limit]]
 
     now = datetime.now(timezone.utc)
     for m in top:

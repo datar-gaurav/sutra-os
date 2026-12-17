@@ -284,7 +284,7 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     )
     db.add(user_msg)
     await db.flush()
-    await save_explicit_fact(db, agent, payload.message)
+    await save_explicit_fact(db, agent, payload.message, conversation.id)
 
     # Load chat history (windowed — summary + recent messages for long conversations)
     try:
@@ -396,7 +396,7 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     )
     db.add(user_msg)
     await db.flush()
-    await save_explicit_fact(db, agent, payload.message)
+    await save_explicit_fact(db, agent, payload.message, conversation.id)
 
     # Load chat history (windowed — summary + recent messages for long conversations)
     try:

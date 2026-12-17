@@ -22,6 +22,7 @@ import asyncio
 import contextvars
 import functools
 import sys
+import threading
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -145,10 +146,40 @@ priority_gate = PriorityGate()
 NORMAL, WARNING, CRITICAL = 1, 2, 4
 
 
-def memory_pressure_level() -> int:
-    """macOS memory pressure (1 normal, 2 warning, 4 critical); 1 elsewhere."""
-    if sys.platform != "darwin":
+_ASK_EVERY, _BELIEVE_FOR = 5.0, 60.0  # seconds
+_told: dict[str, float] = {"level": NORMAL, "at": float("-inf"), "asked": float("-inf")}
+
+
+def _ask_keeper(url: str) -> None:
+    import json
+    import urllib.request
+
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"{url.rstrip('/')}/status", timeout=3) as answer:
+            _told.update(level=int(json.load(answer)["memory_pressure"]), at=time.monotonic())
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # what it said last holds for a minute
+
+
+def _pressure_from_keeper() -> int:
+    """What the model keeper said last. Asks again in the background, so nobody waits for it."""
+    from app.config import settings
+    from app.core.execution_profile import is_local_url
+
+    if not is_local_url(settings.model_keeper_url):
         return NORMAL
+    now = time.monotonic()
+    if now - _told["asked"] >= _ASK_EVERY:
+        _told["asked"] = now
+        threading.Thread(target=_ask_keeper, args=(settings.model_keeper_url,), daemon=True).start()
+    return int(_told["level"]) if now - _told["at"] < _BELIEVE_FOR else NORMAL
+
+
+def memory_pressure_level() -> int:
+    """macOS memory pressure (1 normal, 2 warning, 4 critical), in Docker as the model keeper reports it; 1 if unknown."""
+    if sys.platform != "darwin":
+        return _pressure_from_keeper()
     import ctypes
 
     value, size = ctypes.c_int(0), ctypes.c_size_t(4)

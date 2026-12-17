@@ -137,7 +137,7 @@ async def _prefetch_agent_memories(agent_id: str, topic: str) -> str | None:
         return None
 
     try:
-        from app.core.memory_service import memory_service
+        from app.core.memory_service import memory_service, origin
         async with async_session_factory() as db:
             memories = await memory_service.search(
                 db=db,
@@ -148,7 +148,7 @@ async def _prefetch_agent_memories(agent_id: str, topic: str) -> str | None:
             )
         if not memories:
             return None
-        lines = [f"- [{m.type}] {m.content}" for m in memories]
+        lines = [f"- {m.content} ({origin(m)})" for m in memories]
         return "\n".join(lines)
     except Exception as e:
         logger.warning(f"Memory pre-fetch failed for agent {agent_id}: {e}")

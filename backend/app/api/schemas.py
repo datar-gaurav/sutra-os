@@ -81,6 +81,7 @@ class MemoryResponse(BaseModel):
     tier: str = "recall"
     decay_score: float = 1.0
     source: str = "auto"
+    conversation_id: str | None = None
     is_deleted: bool = False
     is_critical: bool = False
     created_at: datetime

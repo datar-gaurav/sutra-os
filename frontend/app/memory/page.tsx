@@ -28,6 +28,15 @@ const IMPORTANCE_LABEL = (s: number) =>
 const IMPORTANCE_COLOR = (s: number) =>
     s >= 0.8 ? "text-red-600" : s >= 0.6 ? "text-orange-500" : s >= 0.4 ? "text-yellow-600" : "text-stone-400";
 
+// The same words as origin() in backend/app/core/memory_service.py
+const ORIGIN: Record<string, string> = {
+    user: "you said so",
+    auto: "noted from a conversation",
+    agent: "saved by an agent",
+    shared: "shared by another agent",
+    consolidation: "summary of older memories",
+};
+
 const DECAY_BAR = (score: number) => {
     const pct = Math.round(score * 100);
     const color = score >= 0.7 ? "bg-green-500" : score >= 0.4 ? "bg-yellow-500" : "bg-red-500";
@@ -375,9 +384,7 @@ export default function MemoryPage() {
                                                 <Globe className="w-3 h-3" /> shared
                                             </span>
                                         )}
-                                        {m.source !== "auto" && (
-                                            <span className="text-xs text-stone-400">via {m.source}</span>
-                                        )}
+                                        <span className="text-xs text-stone-400">{ORIGIN[m.source] ?? m.source}</span>
                                     </div>
                                     <p className="text-sm text-stone-800 leading-relaxed">{m.content}</p>
                                     <div className="flex items-center gap-3 mt-2 text-xs text-stone-400">

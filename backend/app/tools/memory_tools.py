@@ -67,13 +67,13 @@ def create_memory_tools(agent_id: str):
 
     @tool
     async def search_memory(query: str, tier: str = "") -> str:
-        """Search your long-term memory for information relevant to a query.
+        """Search your long-term memory for information relevant to a query. Says where each memory is from.
 
         Args:
             query: What to search for in your memories.
             tier: Optional tier filter — "core", "recall", or "archival". Empty = search all tiers.
         """
-        from app.core.memory_service import memory_service
+        from app.core.memory_service import MEMORY_NOTE, memory_service, origin
         from app.models.memory import MemoryTier
 
         tier_filter = MemoryTier(tier) if tier in ("core", "recall", "archival") else None
@@ -89,8 +89,8 @@ def create_memory_tools(agent_id: str):
             lines = []
             for m in memories:
                 tier_label = getattr(m, "tier", "recall")
-                lines.append(f"- [{m.type}|{tier_label}] (id:{m.id[:8]}) {m.content}")
-            return "Relevant memories:\n" + "\n".join(lines)
+                lines.append(f"- [{m.type}|{tier_label}] (id:{m.id[:8]}) {m.content} ({origin(m)})")
+            return f"{MEMORY_NOTE}\n" + "\n".join(lines)
         except Exception as e:
             logger.error(f"search_memory tool failed: {e}")
             return f"Memory search failed: {e}"

@@ -32,17 +32,6 @@ def _setting(key: str, fallback):
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
-def _cosine_similarity(a: list[float], b: list[float]) -> float:
-    if len(a) != len(b):
-        return 0.0  # different models; zip() would silently compare a prefix
-    dot = sum(x * y for x, y in zip(a, b))
-    mag_a = math.sqrt(sum(x**2 for x in a))
-    mag_b = math.sqrt(sum(x**2 for x in b))
-    if mag_a == 0 or mag_b == 0:
-        return 0.0
-    return dot / (mag_a * mag_b)
-
-
 _STOPWORDS = frozenset(
     "a an and are as at be but by did do does for from had has have how i in is it its me my of on or "
     "our should so that the their them they this to was we were what when where which who why will "
@@ -51,6 +40,7 @@ _STOPWORDS = frozenset(
 
 
 CRITICAL_MAX_CHARS = 400
+_SEARCHED = 1000  # memories compared per question
 _MERGE_BATCH = 20  # memories summarized together
 
 
@@ -73,7 +63,11 @@ def _keyword_score(query: str, content: str) -> float:
     return len(qwords & _keywords(content)) / len(qwords)
 
 
-_KEYWORD_WEIGHT = 0.5  # a full keyword match adds half the gap between average and best similarity
+# Both in units of "the gap between average and best similarity". Measured with 100 questions about
+# made-up memories of mixed age: what fits has to count much more than what is new.
+_KEYWORD_WEIGHT = 0.5
+_BONUS = 0.1  # each for recent and for important: decides between memories that fit equally well
+_RECENT_DAYS = 30  # after this many days the bonus for being recent is half
 
 
 def _keyword_scores(query: str, memories: list[Memory]) -> dict[str, float]:
@@ -87,6 +81,26 @@ def _keyword_scores(query: str, memories: list[Memory]) -> dict[str, float]:
     }
     total = sum(weight.values())
     return {mid: sum(weight[w] for w in found) / total for mid, found in words.items()}
+
+
+def _recency(memory: Memory) -> float:
+    created = memory.created_at
+    if created is None:
+        return 1.0
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return 0.5 ** (max((datetime.now(timezone.utc) - created).total_seconds(), 0) / 86400 / _RECENT_DAYS)
+
+
+def _similarities(query: list[float], vectors: dict[str, list[float]]) -> dict[str, float]:
+    import numpy as np
+
+    if not vectors:
+        return {}
+    table, q = np.array(list(vectors.values())), np.array(query)
+    lengths = np.linalg.norm(table, axis=1) * np.linalg.norm(q)
+    found = np.divide(table @ q, lengths, out=np.zeros(len(table)), where=lengths > 0)
+    return dict(zip(vectors, found.tolist(), strict=True))
 
 
 async def score_memories(
@@ -103,41 +117,55 @@ async def score_memories(
         model = embedding_service.identity()
         if embedding_service.mode() == "local":
             rows = await db.execute(
-                select(MemoryEmbedding).where(
+                select(MemoryEmbedding.memory_id, MemoryEmbedding.vector).where(
                     MemoryEmbedding.model == model,
                     MemoryEmbedding.dim == len(query_vec),
                     MemoryEmbedding.memory_id.in_([m.id for m in memories]),
                 )
             )
-            vectors = {row.memory_id: json.loads(row.vector) for row in rows.scalars().all()}
+            vectors = {row.memory_id: json.loads(row.vector) for row in rows.all()}
         else:
             for m in memories:
                 vec = json.loads(m.embedding) if m.embedding else None
                 if vec and same_vector_space(query_vec, model, vec):
                     vectors[m.id] = vec
 
-    sims = {mid: _cosine_similarity(query_vec, vec) for mid, vec in vectors.items()}
+    sims = _similarities(query_vec, vectors) if vectors else {}
     words = _keyword_scores(query, memories)
     # A memory saved moments ago may not have a vector yet. Place it on the same
     # scale: average for this query, up to the best match if its keywords fit.
     middle = sum(sims.values()) / len(sims) if sims else 0.0
-    spread = max(sims.values(), default=0.0) - middle
+    spread = max(max(sims.values()) - middle, 0.05) if sims else 1.0
     weight = _KEYWORD_WEIGHT if mode == "hybrid" else 0.0
 
     scored: list[tuple[float, Memory]] = []
     for m in memories:
-        if sims:
-            if m.id in sims:
-                sim = sims[m.id] + weight * spread * words[m.id]
-            else:
-                sim = middle + spread * words[m.id]
-            # Blend: 60% match + 20% importance + 20% decay
-            score = 0.6 * sim + 0.2 * m.importance_score + 0.2 * m.decay_score
+        if m.id in sims:
+            fits = sims[m.id] + weight * spread * words[m.id]
         else:
-            score = 0.5 * words[m.id] + 0.3 * m.importance_score + 0.2 * m.decay_score
-        scored.append((score, m))
+            fits = middle + spread * words[m.id]
+        scored.append((fits + _BONUS * spread * (_recency(m) + m.importance_score), m))
     scored.sort(key=lambda x: x[0], reverse=True)
     return scored
+
+
+_ORIGIN = {
+    "user": "the user said so",
+    "auto": "noted from a conversation",
+    "agent": "saved by an agent",
+    "shared": "shared by another agent",
+    "consolidation": "summary of older memories",
+}
+
+
+def origin(memory: Memory) -> str:
+    """Where a memory is from, and since when: "noted from a conversation, 3 Dec 2026"."""
+    said = _ORIGIN.get(memory.source, memory.source)
+    return f"{said}, {memory.created_at:%-d %b %Y}" if memory.created_at else said
+
+
+MEMORY_NOTE = ("The closest matches, with their origin. Some may not fit the question: leave those out. "
+               "If two disagree, the newer one holds. If none answers it, say that you don't know.")
 
 
 def calculate_decay_score(memory: Memory) -> float:
@@ -182,6 +210,7 @@ class MemoryService:
         tier: MemoryTier = MemoryTier.recall,
         source: str = "auto",
         project_id: str | None = None,
+        conversation_id: str | None = None,
     ) -> Memory:
         # Local vectors are added in the background, so saving never waits for them.
         local = embedding_service.mode() == "local"
@@ -196,6 +225,7 @@ class MemoryService:
             source=source,
             decay_score=1.0,
             project_id=project_id,
+            conversation_id=conversation_id,
         )
         db.add(memory)
         await db.flush()
@@ -357,7 +387,7 @@ class MemoryService:
         tier: MemoryTier | None = None,
         project_id: str | None = None,
     ) -> list[Memory]:
-        """Return top-N memories ranked by semantic similarity + importance + decay."""
+        """Return the memories that fit best by meaning and words; being recent or important decides between close ones."""
         stmt = select(Memory).where(Memory.is_deleted == False)
 
         if agent_id:
@@ -382,8 +412,9 @@ class MemoryService:
             tier_val = tier.value if isinstance(tier, MemoryTier) else tier
             stmt = stmt.where(Memory.tier == tier_val)
 
-        # Pre-filter: only load recent/high-value memories (cap at 200 to avoid full-table scan)
-        stmt = stmt.order_by(Memory.is_critical.desc(), Memory.decay_score.desc()).limit(200)
+        # Enough for years of use; beyond it, what has faded most is left out.
+        stmt = stmt.options(defer(Memory.embedding)) if embedding_service.mode() == "local" else stmt
+        stmt = stmt.order_by(Memory.is_critical.desc(), Memory.decay_score.desc()).limit(_SEARCHED)
 
         result = await db.execute(stmt)
         memories = result.scalars().all()
@@ -391,7 +422,7 @@ class MemoryService:
             return []
 
         scored = await score_memories(db, query, list(memories))
-        top = [m for score, m in scored[:limit] if score > 0.05]
+        top = [m for _, m in scored[:limit]]
 
         # Update access stats
         now = datetime.now(timezone.utc)

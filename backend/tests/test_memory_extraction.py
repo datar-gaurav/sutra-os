@@ -2,13 +2,17 @@
 
 import asyncio
 import json
+import time
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from app.core import embeddings as emb_mod
+from app.core import local_embeddings as local_mod
 from app.core import memory_service as ms
+from app.core import priority
 from app.core.conversation_window import _older_count
 from app.core.embeddings import embedding_service, same_vector_space
 from app.core.execution_profile import profile_scope
@@ -71,7 +75,6 @@ def test_vectors_from_different_models_are_never_compared():
     assert not same_vector_space(v768, local, v768)          # legacy Ollama vector, same size
     assert not same_vector_space(v768, local, v1536)
     assert same_vector_space(v1536, "openai:text-embedding-3-small", v1536)
-    assert ms._cosine_similarity(v768, v1536) == 0.0
 
 
 def test_private_turns_use_the_local_embedder(monkeypatch):
@@ -130,16 +133,80 @@ async def test_local_embedder_respects_the_deadline():
     assert asyncio.get_running_loop().time() - started < 0.5
 
 
+async def test_embedder_says_which_model_it_is(monkeypatch):
+    """After an update of macOS the vectors are others; they must not be compared with the old ones."""
+    monkeypatch.setattr(local_mod.settings, "local_embedding_model", "macos")
+    served = ["macos-1", "macos-2", "something else"]
+    e = await _embedder(lambda _r: httpx.Response(200, json={"model": served[0], "data": [{"index": 0, "embedding": [1.0]}]}))
+    seen = [e.identity]
+    while served:
+        await e.embed(["a"], "query", 1)
+        seen.append(e.identity)
+        served.pop(0)
+    assert seen == ["local:macos", "local:macos-1", "local:macos-2", "local:macos"]
+
+
+async def test_what_fits_counts_more_than_what_is_new(monkeypatch):
+    """With the earlier weights, a new memory came before an old one that answers the question."""
+    now = datetime.now(timezone.utc)
+
+    def mem(i, text, days, importance=0.5):
+        return SimpleNamespace(id=i, content=text, embedding=None, importance_score=importance, created_at=now - timedelta(days=days))
+
+    memories = [mem("fits", "User is vegetarian", 200), mem("new", "User asked about trains", 0, 0.9),
+                mem("old", "User's favourite colour is teal", 100), mem("newer", "User's favourite colour is green", 1)]
+    vectors = {"fits": [1.0, 0.0], "new": [0.5, 0.866], "old": [0.0, 1.0], "newer": [0.0, 1.0]}
+    rows = [SimpleNamespace(memory_id=k, vector=json.dumps(v)) for k, v in vectors.items()]
+    asked = [[1.0, 0.0]]
+
+    class Db:
+        async def execute(self, _stmt):
+            return SimpleNamespace(all=lambda: rows)
+
+    async def embed(_text, kind="document"):
+        return asked[0]
+
+    monkeypatch.setattr(ms.embedding_service, "aembed", embed)
+    monkeypatch.setattr(ms.embedding_service, "mode", lambda: "local")
+    assert (await ms.score_memories(Db(), "Do I eat meat?", memories))[0][1].id == "fits"
+    asked[0] = [0.0, 1.0]
+    assert [m.id for _, m in await ms.score_memories(Db(), "What do I like best?", memories)][:2] == ["newer", "old"]
+
+
+def test_origin_of_a_memory():
+    when = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    assert ms.origin(SimpleNamespace(source="auto", created_at=when)) == "noted from a conversation, 3 Dec 2026"
+    assert ms.origin(SimpleNamespace(source="user", created_at=when)) == "the user said so, 3 Dec 2026"
+
+
+def test_pressure_is_asked_of_the_keeper_outside_macos(monkeypatch):
+    monkeypatch.setattr(priority.sys, "platform", "linux")
+    monkeypatch.setattr(priority, "_told", {"level": 1, "at": float("-inf"), "asked": float("-inf")})
+    asked = []
+    monkeypatch.setattr(priority, "_ask_keeper", lambda url: asked.append(url))
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "model_keeper_url", "http://example.com")
+    assert priority.memory_pressure_level() == 1 and asked == []  # only ever this machine
+    monkeypatch.setattr(settings, "model_keeper_url", "http://127.0.0.1:8090")
+    priority.memory_pressure_level(), priority.memory_pressure_level()
+    assert asked == ["http://127.0.0.1:8090"]  # not more than every few seconds
+    priority._told.update(level=4, at=time.monotonic())
+    assert priority.memory_pressure_level() == 4
+    priority._told.update(at=time.monotonic() - 61)
+    assert priority.memory_pressure_level() == 1  # an old answer says nothing
+
+
 async def test_fresh_memory_without_a_vector_is_not_buried(monkeypatch):
     def mem(i, text):
-        return SimpleNamespace(id=i, content=text, embedding=None, importance_score=0.5, decay_score=1.0)
+        return SimpleNamespace(id=i, content=text, embedding=None, importance_score=0.5, created_at=None)
 
     memories = [mem("a", "User likes tea"), mem("b", "The car is blue"), mem("c", "Dentist is Dr. Rao")]
     rows = [SimpleNamespace(memory_id="a", vector="[1.0, 0.0]"), SimpleNamespace(memory_id="b", vector="[0.6, 0.8]")]
 
     class Db:
         async def execute(self, _stmt):
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+            return SimpleNamespace(all=lambda: rows)
 
     async def embed(_text, kind="document"):
         return [0.8, 0.6]

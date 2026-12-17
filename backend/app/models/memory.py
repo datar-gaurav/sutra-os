@@ -54,6 +54,7 @@ class Memory(Base, TimestampMixin, PrivateMixin):
     source: Mapped[str] = mapped_column(
         String(20), default="auto", nullable=False
     )  # auto, agent, user, consolidation
+    conversation_id: Mapped[str | None] = mapped_column(String, nullable=True)  # where it was said, if known
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     deleted_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
     consolidated_from: Mapped[list | None] = mapped_column(JSON, nullable=True)  # List of memory IDs

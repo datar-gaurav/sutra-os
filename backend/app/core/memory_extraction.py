@@ -66,7 +66,9 @@ def wants_critical(message: str) -> bool:
     return bool(_CRITICAL.match(message))
 
 
-async def save_explicit_fact(db: AsyncSession, agent: Agent, message: str) -> Memory | None:
+async def save_explicit_fact(
+    db: AsyncSession, agent: Agent, message: str, conversation_id: str | None = None
+) -> Memory | None:
     """Save a "remember this" request now. Call before the turn runs."""
     from app.core.memory_service import memory_service
 
@@ -79,7 +81,7 @@ async def save_explicit_fact(db: AsyncSession, agent: Agent, message: str) -> Me
     with profile_scope(agent_is_private(agent)):
         memory = await memory_service.save(
             db=db, content=content, agent_id=agent.id, memory_type=MemoryType.fact,
-            importance_score=0.8, tier=MemoryTier.recall, source="user",
+            importance_score=0.8, tier=MemoryTier.recall, source="user", conversation_id=conversation_id,
         )
         if wants_critical(message):
             try:
@@ -262,6 +264,7 @@ async def extract_memories(jobs: list[BackgroundJob], db: AsyncSession) -> None:
                 await memory_service.save(
                     db=db, content=fact, agent_id=agent.id, memory_type=MemoryType.episode,
                     importance_score=0.55, tier=MemoryTier.recall, source="auto",
+                    conversation_id=first.get("conversation_id"),
                 )
         for job in jobs:
             if job.payload.get("project_id"):
@@ -295,6 +298,8 @@ async def embed_memories(jobs: list[BackgroundJob], db: AsyncSession) -> None:
     """Add local vectors to memories that lack one, a batch at a time."""
     from app.core.system_settings import sys_settings
 
+    if await local_embedder.embed(["."], "document", timeout=30.0) is None:  # now it is known which model it is
+        raise RuntimeError("local embedding server unavailable")
     model = local_embedder.identity
     stmt = (
         select(Memory)
@@ -318,6 +323,8 @@ async def embed_memories(jobs: list[BackgroundJob], db: AsyncSession) -> None:
     vectors = await local_embedder.embed(texts, "document", timeout=30.0)
     if vectors is None:
         raise RuntimeError("local embedding server unavailable")
+    if local_embedder.identity != model:
+        raise RuntimeError("the local embedding model changed")
     for memory, embedded_text, vector in zip(memories, texts, vectors, strict=True):
         current = await db.get(Memory, memory.id, populate_existing=True)
         if current is None or current.content != embedded_text:

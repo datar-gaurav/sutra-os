@@ -38,7 +38,7 @@ async def save_request(db, run: AgentRun) -> None:
     if new and new != project:
         notice, project = await handle_project_switch(db, run.agent_id, project, new), new
         store.add_event(db, run, "project_switch", {"project_id": new})
-    await save_explicit_fact(db, await db.get(Agent, run.agent_id), request["message"])
+    await save_explicit_fact(db, await db.get(Agent, run.agent_id), request["message"], run.conversation_id)
     run.user_message_id = message.id
     run.request = {**request, "notice": notice, "project_id": project}
     await db.flush()

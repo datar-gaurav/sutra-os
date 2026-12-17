@@ -19,6 +19,13 @@
       "light_paths": ["/api/embed", "/api/show", "/api/tags", "/api/version", "/v1/embeddings"],
       "memory_gb": 4,
       "env": {"OLLAMA_MAX_LOADED_MODELS": "2", "OLLAMA_KEEP_ALIVE": "5m"}
+    },
+    "meaning": {
+      "url": "http://127.0.0.1:8083",
+      "start": ["~/.local/share/sutra/meaning-server", "8083"],
+      "ready": "/health",
+      "heavy": false,
+      "idle_minutes": 30
     }
   }
 }

@@ -59,6 +59,7 @@ def world(tmp_path):
 
     class World:
         free = 100.0
+        pressure = 1
         dir = tmp_path
 
         def model(self, name, slow=0.2, **kw):
@@ -67,7 +68,7 @@ def world(tmp_path):
                     "ready": "/health", "memory_gb": 5, **kw}
 
         def open(self, **config):
-            self.server, self.keeper = mk.serve({"listen": f"127.0.0.1:{_port()}", **config}, tmp_path / "state", free_gb=lambda: self.free)
+            self.server, self.keeper = mk.serve({"listen": f"127.0.0.1:{_port()}", **config}, tmp_path / "state", free_gb=lambda: self.free, pressure=lambda: self.pressure)
             threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
             return self
 
@@ -111,6 +112,32 @@ def test_starts_once_streams_and_unloads(world):
 def test_long_answer_is_not_cut_off_by_the_idle_time(world):
     world.open(models={"a": world.model("a", idle_minutes=0.005)})
     assert world.call("/a/x", {"n": 10, "pause": 0.15})[1].count(b"data") == 10
+
+
+def test_short_memory_unloads_an_unused_large_model_sooner(world):
+    world.open(models={"a": world.model("a", pressure_idle_minutes=0.01), "small": world.model("small", heavy=False)}, idle_minutes=0.3)
+    for name in ("a", "small"):
+        assert world.call(f"/{name}/x", {"n": 1})[0] == 200
+    time.sleep(1.5)
+    world.keeper.unload_idle()
+    assert world.state("a")["state"] == "ready"  # enough memory: the usual time
+    world.pressure = 2
+    assert json.loads(world.call("/status")[1])["memory_pressure"] == 2 and world.state("a")["unloads_in_seconds"] == 0
+    world.keeper.unload_idle()
+    assert world.state("a")["state"] == "stopped" and world.state("small")["state"] == "ready"
+
+
+def test_critical_memory_never_cuts_off_an_answer(world, monkeypatch):
+    monkeypatch.setattr(mk, "CRITICAL_IDLE_SECONDS", 0.1)
+    world.open(models={"a": world.model("a")})
+    world.pressure = 4
+    with ThreadPoolExecutor(1) as pool:
+        answer = pool.submit(world.call, "/a/x", {"n": 8, "pause": 0.2})
+        while not answer.done():
+            world.keeper.unload_idle()
+            time.sleep(0.05)
+        assert answer.result()[1].count(b"data") == 8
+    _until(lambda: world.keeper.unload_idle() or world.state("a")["state"] == "stopped")
 
 
 def test_two_large_models_never_run_together(world):

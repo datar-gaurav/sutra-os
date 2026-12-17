@@ -1,7 +1,7 @@
-"""Client for a local embedding server (OpenAI-compatible, e.g. llama-server).
+"""Client for a local embedding server (OpenAI-compatible).
 
-Sutra neither downloads the model nor starts the server; see
-scripts/local-embeddings.sh. If it isn't there, callers get None and use
+Sutra neither downloads the model nor starts the server; see scripts/meaning_server
+(macOS's own models) and scripts/local-embeddings.sh (a GGUF file). If it isn't there, callers get None and use
 keyword matching.
 """
 
@@ -27,11 +27,17 @@ class LocalEmbedder:
         self._client_loop: asyncio.AbstractEventLoop | None = None
         self._down_until = 0.0
         self.dim: int | None = None
+        self._served = ""
 
     @property
     def identity(self) -> str:
-        """Names the vector space. Vectors are only compared within one."""
-        return f"local:{settings.local_embedding_model}"
+        """Names the vector space. Vectors are only compared within one.
+
+        A server may say more precisely which one it is ("macos" -> "macos-5C45D94E-1-1-1"). After an
+        update of macOS that changes, and memories get new vectors instead of wrong matches.
+        """
+        served = self._served if self._served.startswith(f"{settings.local_embedding_model}-") else ""
+        return f"local:{served or settings.local_embedding_model}"[:100]
 
     def _http(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
@@ -67,7 +73,8 @@ class LocalEmbedder:
                 timeout,
             )
             resp.raise_for_status()
-            data = sorted(resp.json()["data"], key=lambda d: d["index"])
+            answer = resp.json()
+            data = sorted(answer["data"], key=lambda d: d["index"])
             vectors = [d["embedding"] for d in data]
             if len(vectors) != len(texts) or len({len(v) for v in vectors}) != 1:
                 raise ValueError("unexpected embedding response")
@@ -77,7 +84,7 @@ class LocalEmbedder:
             self._down_until = time.monotonic() + (2.0 if slow else _RETRY_AFTER_SECONDS)
             logger.info("Local embeddings unavailable (%s); using keyword matching", type(e).__name__)
             return None
-        self.dim = len(vectors[0])
+        self.dim, self._served = len(vectors[0]), str(answer.get("model") or "")
         return vectors
 
 

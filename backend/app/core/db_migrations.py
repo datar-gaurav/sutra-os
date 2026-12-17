@@ -66,6 +66,10 @@ MIGRATIONS: list[tuple[str, str]] = [
     *((f"{table}.private", f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS private BOOLEAN NOT NULL DEFAULT FALSE")
       for table in ("memories", "tasks", "project_decisions", "conversations", "error_logs", "execution_traces", "agent_goals",
                     "rag_documents", "document_chunks")),
+    (
+        "memories.conversation_id",
+        "ALTER TABLE memories ADD COLUMN IF NOT EXISTS conversation_id VARCHAR",
+    ),
     # ── S1: which model embedded a chunk ─────────────────────────────────────
     (
         "document_chunks.embedding_model",
