@@ -8,6 +8,7 @@ import {
 const EFFECTS: Record<string, string> = {
     note: "Changes your notes",
     local: "Changes something on this Mac",
+    desktop: "Opens or shows something on this Mac",
     external: "Reaches another service or person",
     destructive: "Can delete or overwrite something",
     security: "Touches credentials, permissions or automations",
@@ -89,6 +90,8 @@ export function ApprovalScreens() {
     const [keys, setKeys] = useState<ApiKey[]>([]);
     const [codes, setCodes] = useState<Record<string, string>>({});
     const [problem, setProblem] = useState("");
+    const [desktop, setDesktop] = useState("");
+    useEffect(() => { actionApprovalsApi.desktopKey().then(k => setDesktop(k.code)).catch(() => setDesktop("")); }, []);
 
     const load = useCallback(async () => {
         try {
@@ -129,6 +132,12 @@ export function ApprovalScreens() {
                         <button className="text-red-700 hover:underline" onClick={() => change(actionApprovalsApi.removeDevice(d.id))}>Remove</button>
                     </div>
                 ))}
+                {desktop && (
+                    <p className="text-stone-500">
+                        Sutra&apos;s code for opening things on the Mac: <span className="font-mono text-stone-800">{desktop}</span>.
+                        Powerdial has to show the same one under Other apps.
+                    </p>
+                )}
             </div>
             <div className="space-y-2">
                 <h3 className="text-xs font-semibold text-stone-500 uppercase tracking-wide">Apps with an API key</h3>

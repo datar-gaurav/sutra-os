@@ -213,6 +213,7 @@ async def test_the_routes(desk, monkeypatch):
         assert (await c.post(f"/api/desktop/{rid}/answer", headers=head, json=body)).status_code == 409  # a dry run did nothing
         assert (await c.post(f"/api/desktop/{rid}/answer", headers=head, json=body | {"acted": False})).status_code == 204
         assert (await c.post(f"/api/desktop/{rid}/answer", headers=head, json=body | {"acted": False})).status_code == 409
+        assert (await c.get("/api/desktop/key", headers=head)).status_code == 404  # only with DESKTOP_MODE=on
         listed = await c.get("/api/desktop/", headers=head)
         assert listed.json()[0]["status"] == "planned" and SECRET not in json.dumps(listed.json())
         monkeypatch.setattr(settings, "desktop_mode", "off")

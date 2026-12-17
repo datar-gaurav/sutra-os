@@ -34,6 +34,8 @@ async def stop(user=Depends(get_current_user)):
 @router.get("/key")
 async def key(user=Depends(get_current_user)):
     """The Mac recognises Sutra by this. A person compares the code on both screens."""
+    if not desktop.acts():
+        raise HTTPException(404, "Doing something on the desktop is turned off (DESKTOP_MODE).")
     return desktop.public_key()
 
 

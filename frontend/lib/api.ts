@@ -1544,6 +1544,8 @@ export const actionApprovalsApi = {
         apiFetch<ApprovalDevice>(`/api/action-approvals/devices/${id}/confirm`, {
             method: "POST", body: JSON.stringify({ code }),
         }),
+    // Only while requests to Mac apps are on (DESKTOP_MODE).
+    desktopKey: () => apiFetch<{ code: string }>("/api/desktop/key"),
     removeDevice: (id: string) =>
         apiFetch<ApprovalDevice>(`/api/action-approvals/devices/${id}`, { method: "DELETE" }),
 };
