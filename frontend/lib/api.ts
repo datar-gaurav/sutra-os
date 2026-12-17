@@ -1571,7 +1571,7 @@ export interface Review {
     repo: string;
     sha: string;
     state: "waiting" | "testing" | "tested" | "done" | "failed" | "cancelled";
-    result: "passed" | "failed" | "could_not_run" | null;
+    result: "passed" | "failed" | "flaky" | "inconclusive" | "could_not_run" | null;
     error: string | null;
     created_at: string;
     report: string | null;

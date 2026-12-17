@@ -1,13 +1,15 @@
 {
   "powerdial": {
     "path": "~/Coding/git/powerdial",
+    "image": "node:24-slim",
     "test": ["npm", "test"]
   },
   "sutra-os": {
     "path": "~/Coding/git/sutra-os",
+    "image": "sutra-os-backend:latest",
+    "hide": ["/app"],
     "folder": "backend",
-    "test": ["/Users/YOU/Coding/git/sutra-os/backend/.venv/bin/python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore"],
-    "read": ["/Users/YOU/Coding/git/sutra-os/backend/.venv"],
+    "test": ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore"],
     "env": {"PYTHONPATH": "."},
     "services": ["postgres", "redis"],
     "limits": {"seconds": 1800}
