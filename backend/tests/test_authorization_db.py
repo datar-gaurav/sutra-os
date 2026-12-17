@@ -43,6 +43,7 @@ async def outside(http, monkeypatch, tmp_path):  # noqa: F811
     async with http.db() as db:
         await db.execute(text("TRUNCATE service_permissions, gate_counts, webhook_subscriptions, mcp_servers, batch_jobs CASCADE"))
         await db.commit()
+    monkeypatch.setattr("app.config.settings.fleet_repos", "")  # not what this machine's .env says
     gate_stats._waiting.clear()
     went = []
 
