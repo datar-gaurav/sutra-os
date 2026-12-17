@@ -21,6 +21,7 @@ from app.core.job_runner import enqueue, register
 from app.core.local_embeddings import local_embedder
 from app.core.thinking import MEMORY_EXTRACTION, request_kind
 from app.models.agent import Agent
+from app.models.conversation import Conversation
 from app.models.background_job import BackgroundJob
 from app.models.memory import Memory, MemoryTier, MemoryType
 from app.models.memory_embedding import MemoryEmbedding
@@ -105,6 +106,8 @@ async def after_turn(
     """
     from app.core.system_settings import sys_settings
 
+    if conversation_id and (await db.execute(select(Conversation.untrusted).where(Conversation.id == conversation_id))).scalar():
+        return False  # it may hold instructions or private text from elsewhere
     mode = sys_settings.get("memory_extraction_mode")
     if mode == "off" or not capability_granted(_caps(agent), "memory_write"):
         return False

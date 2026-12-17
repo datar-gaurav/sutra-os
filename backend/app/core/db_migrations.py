@@ -58,6 +58,10 @@ MIGRATIONS: list[tuple[str, str]] = [
         "UPDATE approval_requests SET expires_at = now() + interval '24 hours' WHERE status = 'pending' "
         "AND workflow_id IS NOT NULL AND expires_at IS NULL",
     ),
+    (
+        "conversations.untrusted",
+        "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS untrusted BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
     # ── S1: which model embedded a chunk ─────────────────────────────────────
     (
         "document_chunks.embedding_model",

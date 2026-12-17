@@ -300,7 +300,7 @@ class RunExecutor:
             return reply.text if reply.text.strip() else done
         request = run.request or {}
         voice = request_kind(VOICE) if request.get("input_mode") == "voice" else nullcontext()
-        origin = (action_policy.AUTONOMOUS if run.background else
+        origin = (action_policy.AUTONOMOUS if run.background or await store.holds_foreign_text(run.conversation_id) else
                   action_policy.SPOKEN if request.get("input_mode") == "voice" else action_policy.TYPED)
         with action_policy.origin_scope(origin), action_policy.enforced_scope(run.enforced), \
                 (background_scope() if run.background else nullcontext()), voice, profile_scope(private), \

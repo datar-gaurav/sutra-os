@@ -40,6 +40,8 @@ class RunRequest(ChatRequest):
     deadline_seconds: int | None = Field(default=None, ge=1, le=86400)
     # The person may go on speaking. The run has no tools and saves nothing unless it is confirmed.
     tentative: bool = False
+    # The message quotes what another agent wrote. Actions need approval from now on in this conversation.
+    untrusted: bool = False
 
     @model_validator(mode="after")
     def _tentative_has_no_tools(self):
@@ -101,6 +103,7 @@ async def capabilities():
         "version": 1,
         "operations": ["cancel", "pause", "resume", "resolve_effect", "confirm"],
         "tentative": True,
+        "untrusted": True,
     }
 
 
@@ -117,6 +120,8 @@ async def create_run(
     """Start a run. The same key and request return the same run (200); a changed request is refused (422)."""
     user_id = user.id
     body = payload.model_dump()
+    if not payload.untrusted:
+        del body["untrusted"]  # so that keys from before this field still match their request
     try:
         earlier = await store.find(user_id, idempotency_key, body)
     except store.RunConflict as e:

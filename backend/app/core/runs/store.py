@@ -264,11 +264,19 @@ async def create(
             conversation = Conversation(agent_id=run.agent_id, title=request["message"][:100], source="ui")
             db.add(conversation)
             await db.flush()
+        if conversation is not None and (request.get("untrusted") or conversation.untrusted):
+            conversation.untrusted = run.enforced = True
         run.conversation_id = conversation.id if conversation else None
         add_event(db, run, "queued", {"conversation_id": run.conversation_id})
         await db.commit()
         await db.refresh(run)
         return run, True
+
+
+async def holds_foreign_text(conversation_id: str | None) -> bool:
+    """Whether another agent's text is in it, so that a request there may not be the person's own."""
+    async with session() as db:
+        return bool((await db.execute(select(Conversation.untrusted).where(Conversation.id == conversation_id))).scalar())
 
 
 async def get(run_id: str, user_id: str) -> AgentRun | None:
