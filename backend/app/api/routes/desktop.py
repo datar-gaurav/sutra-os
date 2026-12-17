@@ -39,6 +39,12 @@ async def key(user=Depends(get_current_user)):
     return desktop.public_key()
 
 
+@router.get("/usage")
+async def usage(user=Depends(get_current_user)):
+    """How often it was tried out and how often something was really done, counted apart."""
+    return await desktop.usage(user.id)
+
+
 @router.get("/")
 async def recent(user=Depends(get_current_user)):
     """The last hundred, without what they were about."""

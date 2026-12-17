@@ -6,6 +6,7 @@
 import base64
 import hashlib
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from cryptography.exceptions import InvalidSignature
@@ -200,3 +201,24 @@ async def test_approval_is_needed_also_while_the_gate_only_logs(gate, monkeypatc
     await until(run, "waiting_approval")
     [a] = await approvals.list_open(rs.USER, run.id)
     assert a.touch_id and done(gate) == []
+
+
+async def test_dry_runs_never_count_as_real_use(desk):
+    async def add(n, mode, status, days):
+        async with desk.db() as db:
+            for _ in range(n):
+                db.add(DesktopRequest(user_id=rs.USER, agent_id="a", mode=mode, status=status, app="Notes", actions="bring_forward",
+                                      kind="change", steps=1, digest="0" * 64, expires_at=datetime.now(timezone.utc),
+                                      created_at=datetime.now(timezone.utc) - timedelta(days=days)))
+            await db.commit()
+
+    await add(30, "dry_run", "planned", 20)
+    await add(2, "act", "refused", 20)
+    await add(1, "act", "unknown", 20)
+    found = await desktop.usage(rs.USER)
+    assert found["dry_run"]["counted"] == 30 and found["act"]["counted"] == 0 and found["act"]["requests"] == 3
+    assert found["real_use_still_needed"] == {"requests": 20, "days": 14}
+    await add(3, "act", "done", 5)
+    found = await desktop.usage(rs.USER)
+    assert found["act"]["counted"] == 3 and found["real_use_still_needed"] == {"requests": 17, "days": 9}
+    assert (await desktop.usage("somebody else"))["dry_run"]["requests"] == 0

@@ -111,6 +111,9 @@ class Answer(BaseModel):
     steps: list[StepAnswer] = Field(min_length=1, max_length=MOST_STEPS)
 
 
+REAL_REQUESTS, REAL_DAYS = 20, 14  # before S8.3 can be proposed
+
+
 def enabled() -> bool:
     return settings.desktop_mode.strip().lower() in ("dry_run", "on")
 
@@ -394,6 +397,25 @@ async def recent(user_id: str) -> list[dict]:
         rows = (await db.execute(select(DesktopRequest).where(
             DesktopRequest.user_id == user_id).order_by(DesktopRequest.created_at.desc()).limit(100))).scalars()
         return [{k: getattr(r, k) for k in ("id", "mode", "status", "app", "actions", "kind", "way", "reason", "steps", "created_at", "ended_at")} for r in rows]
+
+
+async def usage(user_id: str) -> dict:
+    """Dry runs and real use apart. Only what was really done counts for the next stage, S8.3:
+    20 requests over at least two weeks. A dry run says nothing about safety."""
+    out = {}
+    async with store.session() as db:
+        for mode in ("dry_run", "act"):
+            mine = (DesktopRequest.user_id == user_id, DesktopRequest.mode == mode)
+            ended = dict((await db.execute(select(DesktopRequest.status, func.count()).where(*mine).group_by(DesktopRequest.status))).all())
+            counted = (*mine, DesktopRequest.status == ("planned" if mode == "dry_run" else "done"))
+            first, days, since = (await db.execute(select(
+                func.min(DesktopRequest.created_at), func.count(func.distinct(func.date(DesktopRequest.created_at))),
+                func.extract("epoch", func.now() - func.min(DesktopRequest.created_at))).where(*counted))).one()
+            out[mode] = {"requests": sum(ended.values()), "ended": ended, "counted": ended.get("planned" if mode == "dry_run" else "done", 0),
+                         "first": first, "days_used": days, "days_since_first": int((since or 0) // 86400)}
+    act = out["act"]
+    out["real_use_still_needed"] = {"requests": max(0, REAL_REQUESTS - act["counted"]), "days": max(0, REAL_DAYS - act["days_since_first"])}
+    return out
 
 
 async def forget_desktop() -> None:
