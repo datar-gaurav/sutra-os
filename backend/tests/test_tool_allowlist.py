@@ -59,10 +59,10 @@ async def test_the_request_limits_the_turn():
 
 async def test_capabilities(env):  # noqa: F811
     agent = await env.agent(execution_profile="private_local")
-    found = await chat.chat_capabilities(agent)
+    found = await chat.chat_capabilities(agent, None)
     assert (found["tool_allowlist"], found["running"], found["private"]) == (True, True, True)
     await agent_manager.stop_agent(agent)
-    assert (await chat.chat_capabilities(agent))["running"] is False
+    assert (await chat.chat_capabilities(agent, None))["running"] is False
 
 
 async def test_command_line_agents_are_refused(env, monkeypatch):  # noqa: F811
