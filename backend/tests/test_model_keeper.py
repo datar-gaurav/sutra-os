@@ -132,6 +132,18 @@ def test_two_large_models_never_run_together(world):
     assert together and not any(together)
 
 
+def test_a_conversation_isnt_cut_between_two_sentences(world):
+    world.open(models={"talk": world.model("talk", keep_seconds=1.5), "job": world.model("job")})
+    world.call("/talk/x", {"n": 1})
+    begun = time.monotonic()
+    with ThreadPoolExecutor() as pool:
+        job = pool.submit(world.call, "/job/x", {"n": 1})
+        time.sleep(0.8)
+        assert world.call("/talk/x", {"n": 1})[0] == 200  # the next sentence, without loading it again
+        assert job.result()[0] == 200
+    assert time.monotonic() - begun > 2.2 and world.starts("talk") == world.starts("job") == 1
+
+
 def test_small_requests_run_beside_a_large_model(world):
     world.open(models={"a": world.model("a"), "b": world.model("b", light_paths=["/embed"])})
     assert world.call("/a/x", {"n": 1})[0] == 200

@@ -12,6 +12,7 @@ Wire-up:
 
 import contextlib
 import logging
+import os
 from typing import Any
 
 from app.config import settings
@@ -32,6 +33,8 @@ def init_tracing() -> None:
         logger.info("MLflow tracing disabled (MLFLOW_ENABLED=false)")
         return
 
+    # MLflow reports its own use to its maker from a thread of its own, where no profile applies. It reads this on import.
+    os.environ["MLFLOW_DISABLE_TELEMETRY"] = "true"
     try:
         import mlflow
         mlflow.set_tracking_uri(settings.mlflow_tracking_uri)

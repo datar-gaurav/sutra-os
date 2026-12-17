@@ -14,7 +14,7 @@ from app.api.schemas import ChatRequest, ChatResponse
 from app.composed_agents.runner import run_once as composed_run_once
 from app.core import action_policy
 from app.core.execution_profile import agent_is_private, allowed_tool_ids, profile_scope, tool_limit, turn_allowlist
-from app.core.model_choice import about_reply
+from app.core.model_choice import about_reply, first_choice
 from app.core.redact import redact, redact_text
 from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
 from app.core.system_settings import sys_settings
@@ -45,11 +45,13 @@ def _turn_options(payload: ChatRequest, untrusted: bool = False):
 
 
 @router.get("/capabilities")
-async def chat_capabilities(agent_id: str):
+async def chat_capabilities(agent_id: str, db: AsyncSession = Depends(get_db)):
     """What a chat request can ask for, and how this agent runs. Lets a client refuse instead of guess."""
     info = agent_manager.get_info(agent_id)
     tools = allowed_tool_ids(list(info.get("enabled_tools") or []), info) if info else []
+    provider, model = await first_choice(info, info.get("purpose_id"), db) if info else (None, None)
     return {
+        "provider": provider, "model": model,  # the first choice; a turn says if it gets another
         "tool_allowlist": True,
         "input_modes": ["text", "voice"],
         "running": info is not None,

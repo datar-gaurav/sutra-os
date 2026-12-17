@@ -48,6 +48,7 @@ services:
     # http://mlflow:5000 inside the Compose network. To browse the UI from
     # this Mac, add -f docker-compose.mlflow-ui.yml (binds 127.0.0.1:5001).
     environment:
+      MLFLOW_DISABLE_TELEMETRY: "true"
       MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${POSTGRES_USER:-sutra}:${POSTGRES_PASSWORD:-sutra_dev}@db:5432/mlflow
     entrypoint: ["sh", "-c"]
     command:
@@ -83,6 +84,7 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/1
       OLLAMA_BASE_URL: ${SUTRA_OLLAMA_URL:-http://host.docker.internal:11434}
       MLFLOW_ENABLED: "true"
+      MLFLOW_DISABLE_TELEMETRY: "true"  # it would report its use to its maker
       MLFLOW_TRACKING_URI: http://mlflow:5000
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -127,6 +129,7 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/1
       OLLAMA_BASE_URL: ${SUTRA_OLLAMA_URL:-http://host.docker.internal:11434}
       MLFLOW_ENABLED: "true"
+      MLFLOW_DISABLE_TELEMETRY: "true"  # it would report its use to its maker
       MLFLOW_TRACKING_URI: http://mlflow:5000
     volumes:
       - ./backend:/app
