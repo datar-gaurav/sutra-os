@@ -31,6 +31,22 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "type": "str", "group": "Assistant", "label": "Default Agent for Voice",
         "description": "Agent ID", "default": "",
     },
+    "typed_local_agent": {
+        "type": "str", "group": "Assistant", "label": "Typed Messages: Agent on This Mac",
+        "description": "Agent ID, kept for switching back", "default": "",
+    },
+    "typed_cloud_agent": {
+        "type": "str", "group": "Assistant", "label": "Typed Messages: Cloud Agent",
+        "description": "Agent ID, kept for switching back", "default": "",
+    },
+    "voice_local_agent": {
+        "type": "str", "group": "Assistant", "label": "Voice: Agent on This Mac",
+        "description": "Agent ID, kept for switching back", "default": "",
+    },
+    "voice_cloud_agent": {
+        "type": "str", "group": "Assistant", "label": "Voice: Cloud Agent",
+        "description": "Agent ID, kept for switching back", "default": "",
+    },
     "voice_cloud_allowed": {
         "type": "bool", "group": "Assistant", "label": "Cloud Models for Voice",
         "description": "What you say may go to the voice agent's cloud model", "default": False,

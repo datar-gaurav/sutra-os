@@ -878,11 +878,12 @@ export interface AssistantDefaults {
     typed: DefaultAgent | null;
     voice: DefaultAgent | null;
     voice_cloud_allowed: boolean;
+    choices: Record<"typed" | "voice", { local: DefaultAgent | null; cloud: DefaultAgent | null }>;
 }
 
 export const assistantApi = {
     get: () => apiFetch<AssistantDefaults>("/api/assistant/defaults"),
-    set: (update: { typed_agent_id?: string; voice_agent_id?: string; voice_cloud_allowed?: boolean }) =>
+    set: (update: { typed_agent_id?: string; voice_agent_id?: string; voice_cloud_allowed?: boolean; typed_where?: "local" | "cloud"; voice_where?: "local" | "cloud" }) =>
         apiFetch<AssistantDefaults>("/api/assistant/defaults", { method: "PUT", body: JSON.stringify(update) }),
 };
 

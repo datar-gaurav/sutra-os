@@ -33,9 +33,25 @@ export default function AssistantDefaults() {
 
     if (!defaults) return error ? <p className="text-sm text-red-500">{error}</p> : null;
 
+    const where = (way: "typed" | "voice", agent: DefaultAgent | null) => (
+        <div role="radiogroup" aria-label="Where it is answered" className="inline-flex rounded-lg border border-gray-300 dark:border-gray-600 overflow-hidden mb-2">
+            {(["local", "cloud"] as const).map(side => {
+                const on = !!agent && agent.private === (side === "local");
+                const possible = !!defaults.choices[way][side] && (side === "local" || way === "typed" || defaults.voice_cloud_allowed);
+                return (
+                    <button key={side} type="button" role="radio" aria-checked={on} disabled={!on && !possible}
+                        onClick={() => !on && change({ [`${way}_where`]: side })}
+                        className={`px-3 py-2 text-sm disabled:opacity-40 ${on ? "bg-stone-700 text-white" : "text-gray-700 dark:text-gray-300"}`}>
+                        {side === "local" ? "On this Mac" : "Cloud"}
+                    </button>
+                );
+            })}
+        </div>
+    );
     const row = (label: string, agent: DefaultAgent | null, field: "typed_agent_id" | "voice_agent_id", choices: typeof agents) => (
         <div>
             <label htmlFor={field} className="block text-sm font-medium text-gray-900 dark:text-white mb-1">{label}</label>
+            <div>{where(field === "typed_agent_id" ? "typed" : "voice", agent)}</div>
             <select id={field} className="input text-sm" value={agent?.agent_id ?? ""} onChange={e => change({ [field]: e.target.value })}>
                 {!agent && <option value="">Choose an agent</option>}
                 {choices.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
