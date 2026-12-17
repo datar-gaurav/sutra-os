@@ -20,13 +20,13 @@ from app.core.execution_profile import (
     tools_limited,
     tracing_refusal,
 )
-from app.core.priority import priority_gate
+from app.core.priority import Turn, priority_gate
 from app.core.agent_manager import agent_manager
 from app.core.callbacks import UsageCallbackHandler
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
 from app.core.prompt_cache import prompt_cache
 from app.core.local_models import STARTING, must_start
-from app.core.model_choice import alternatives, describe, first_choice, may_switch, switch_note
+from app.core.model_choice import alternatives, describe, first_choice, may_switch, switch_note, why
 from app.core.model_errors import is_retriable, is_too_large
 from app.core.retry import RetryConfig, retry_with_backoff
 from app.core.turn_run import (
@@ -210,7 +210,7 @@ async def _fetch_attached_skills(agent_id: str, db: AsyncSession) -> list:
         return []
 
 
-def can_switch(purpose_id: str | None, info: dict, failed: set[tuple[str, str]]) -> bool:
+def can_switch(purpose_id: str | None, info: dict, failed: dict[tuple[str, str], str]) -> bool:
     """Whether the turn may go on with another model after this one failed."""
     if not may_switch():
         return False
@@ -412,9 +412,9 @@ class Orchestrator:
             refusal = tracing_refusal()
             if refusal:
                 return {"output": refusal, "error": True}
-            with priority_gate.turn(), watchdog.turn(agent_id):
+            with priority_gate.turn(local=None) as place, watchdog.turn(agent_id):
                 return await self._route_message_impl(
-                    agent_id, message, chat_history, db, purpose_override_id=purpose_override_id, turn=turn,
+                    agent_id, message, chat_history, db, purpose_override_id=purpose_override_id, turn=turn, place=place,
                 )
 
     async def _route_message_impl(
@@ -425,6 +425,7 @@ class Orchestrator:
         db: AsyncSession | None = None,
         purpose_override_id: str | None = None,
         turn: TurnRun | None = None,
+        place: Turn | None = None,
     ) -> dict[str, Any]:
         info = agent_manager.get_info(agent_id)
         if not info:
@@ -456,7 +457,7 @@ class Orchestrator:
         refresh_hours = None
         purpose_id = purpose_override_id or info.get("purpose_id")
         wanted = await first_choice(info, purpose_id, db)
-        excluded_models: set[tuple[str, str]] = set()
+        excluded_models: dict[tuple[str, str], str] = {}  # and why each gave up
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
         run = turn or TurnRun()  # lets retries and fallbacks continue after tools, not repeat them
@@ -466,7 +467,7 @@ class Orchestrator:
                 executor, routed_provider, routed_model, refresh_hours = (
                     await self._resolve_executor_for_request(
                         agent_id, estimated_input_tokens, db,
-                        exclude=excluded_models or None,
+                        exclude=set(excluded_models) or None,
                         purpose_override_id=purpose_override_id,
                         loaded_skills=loaded_skills,
                         checkpointer=run.saver,
@@ -490,6 +491,8 @@ class Orchestrator:
                 }
 
             used = describe((routed_provider, routed_model), wanted, excluded_models)
+            if place:
+                place.uses(used["local"])
             if note := switch_note(used):
                 logger.warning("Agent %s: %s", agent_id, note)
 
@@ -593,7 +596,7 @@ class Orchestrator:
                         f"Circuit open for {routed_provider}/{routed_model}, "
                         f"falling back to next model (attempt {attempt + 1})"
                     )
-                    excluded_models.add((routed_provider, routed_model))
+                    excluded_models[(routed_provider, routed_model)] = why(e)
                     last_runtime_error = e
                     continue
 
@@ -648,7 +651,7 @@ class Orchestrator:
                         f"Retriable error on {routed_provider}/{routed_model}: {e} — "
                         f"falling back to next model (attempt {attempt + 1})"
                     )
-                    excluded_models.add((routed_provider, routed_model))
+                    excluded_models[(routed_provider, routed_model)] = why(e)
                     last_runtime_error = e
                     continue
 
@@ -721,9 +724,9 @@ class Orchestrator:
             if refusal:
                 yield {"type": "error", "content": refusal}
                 return
-            with priority_gate.turn(), watchdog.turn(agent_id) as alive:
+            with priority_gate.turn(local=None) as place, watchdog.turn(agent_id) as alive:
                 async for chunk in self._traced_stream(
-                    agent_id, message, chat_history, db, purpose_override_id, turn,
+                    agent_id, message, chat_history, db, purpose_override_id, turn, place,
                 ):
                     alive()
                     yield chunk
@@ -736,6 +739,7 @@ class Orchestrator:
         db: AsyncSession | None,
         purpose_override_id: str | None,
         turn: TurnRun | None = None,
+        place: Turn | None = None,
     ):
         with span(
             "orchestrator.chat_turn",
@@ -746,7 +750,7 @@ class Orchestrator:
             log_text("user_message.txt", message)
             async for chunk in self._stream_message_impl(
                 agent_id, message, chat_history, db, root_span,
-                purpose_override_id=purpose_override_id, turn=turn,
+                purpose_override_id=purpose_override_id, turn=turn, place=place,
             ):
                 yield chunk
 
@@ -759,6 +763,7 @@ class Orchestrator:
         root_span: Any = None,
         purpose_override_id: str | None = None,
         turn: TurnRun | None = None,
+        place: Turn | None = None,
     ):
         """Inner streaming logic. Wrapped by ``stream_message`` for tracing."""
         info = agent_manager.get_info(agent_id)
@@ -792,7 +797,7 @@ class Orchestrator:
         refresh_hours = None
         purpose_id = purpose_override_id or info.get("purpose_id")
         wanted = await first_choice(info, purpose_id, db)
-        excluded_models: set[tuple[str, str]] = set()
+        excluded_models: dict[tuple[str, str], str] = {}  # and why each gave up
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
         tool_calls: list[dict] = []
@@ -802,7 +807,7 @@ class Orchestrator:
                 executor, routed_provider, routed_model, refresh_hours = (
                     await self._resolve_executor_for_request(
                         agent_id, estimated_input_tokens, db,
-                        exclude=excluded_models or None,
+                        exclude=set(excluded_models) or None,
                         purpose_override_id=purpose_override_id,
                         loaded_skills=loaded_skills,
                         checkpointer=run.saver,
@@ -824,6 +829,8 @@ class Orchestrator:
                 return
 
             used = describe((routed_provider, routed_model), wanted, excluded_models)
+            if place:
+                place.uses(used["local"])
             if note := switch_note(used):
                 logger.warning("Agent %s: %s", agent_id, note)
             yield used
@@ -946,7 +953,7 @@ class Orchestrator:
                         f"Circuit open for {routed_provider}/{routed_model}, "
                         f"falling back to next model (attempt {attempt + 1})"
                     )
-                    excluded_models.add((routed_provider, routed_model))
+                    excluded_models[(routed_provider, routed_model)] = why(e)
                     last_runtime_error = e
                     continue
 
@@ -993,7 +1000,7 @@ class Orchestrator:
                         f"Retriable error on {routed_provider}/{routed_model}: {e} — "
                         f"falling back to next model (attempt {attempt + 1})"
                     )
-                    excluded_models.add((routed_provider, routed_model))
+                    excluded_models[(routed_provider, routed_model)] = why(e)
                     last_runtime_error = e
                     # Reset any partial output already streamed
                     if full_output:

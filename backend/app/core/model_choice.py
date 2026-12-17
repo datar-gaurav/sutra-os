@@ -8,6 +8,7 @@ private_local profile only ever uses models on this machine.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +17,8 @@ from app.core.execution_profile import is_private, model_is_local
 
 FAILED = "it didn't answer"
 FULL = "its limit is reached"
+GONE = "its provider doesn't offer it"
+KEY = "its provider doesn't accept the key"
 NOT_LOCAL = "it isn't on this machine"
 
 Model = tuple[str, str]
@@ -38,7 +41,7 @@ async def first_choice(info: dict[str, Any], purpose_id: str | None, db: AsyncSe
     return info.get("llm_provider", ""), info.get("llm_model", "")
 
 
-def alternatives(info: dict[str, Any], failed: set[Model] | None = None) -> list[Model]:
+def alternatives(info: dict[str, Any], failed: Collection[Model] | None = None) -> list[Model]:
     """The models an agent without a purpose may move to, in order."""
     if is_private() or not may_switch():
         return []
@@ -47,12 +50,18 @@ def alternatives(info: dict[str, Any], failed: set[Model] | None = None) -> list
     return [p for p in pairs if all(p) and p not in (failed or set())]
 
 
-def describe(used: Model, wanted: Model, failed: set[Model]) -> dict[str, Any]:
+def why(error: BaseException) -> str:
+    """Why a model gave up, in our own words. The provider's text may hold anything, so it isn't passed on."""
+    status = getattr(error, "status_code", None) or getattr(error, "code", None)
+    return {404: GONE, 401: KEY, 403: KEY, 429: FULL}.get(status, FAILED) if isinstance(status, int) else FAILED
+
+
+def describe(used: Model, wanted: Model, failed: dict[Model, str]) -> dict[str, Any]:
     """The ``model`` event of a turn."""
     event: dict[str, Any] = {"type": "model", "provider": used[0], "model": used[1], "local": model_is_local(*used)}
     if used != wanted:
         event["instead_of"] = {"provider": wanted[0], "model": wanted[1]}
-        event["reason"] = (FAILED if wanted in failed else
+        event["reason"] = (failed[wanted] if wanted in failed else
                            NOT_LOCAL if is_private() and not model_is_local(*wanted) else FULL)
     return event
 

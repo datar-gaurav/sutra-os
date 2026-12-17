@@ -89,12 +89,12 @@ async def test_switch_is_said(world):
     result = await orchestrator.route_message("a", "q", turn=world["_run"])
     assert result["output"] == "from two" and world["_used"] == ["one", "two"]
     assert result["model"]["instead_of"] == {"provider": "groq", "model": "one"}
-    assert result["model"]["reason"] == model_choice.FAILED
+    assert result["model"]["reason"] == model_choice.FULL
     events = [e async for e in orchestrator.stream_message("a", "q", turn=world["_run"])]
     models = [e for e in events if e["type"] == "model"]
     assert [m["model"] for m in models] == ["one", "two"]
     assert "instead_of" not in models[0] and models[1]["instead_of"]["model"] == "one"
-    assert model_choice.switch_note(models[1]) == "[Answered by two instead of one: it didn't answer.]"
+    assert model_choice.switch_note(models[1]) == "[Answered by two instead of one: its limit is reached.]"
 
 
 async def test_switch_can_be_turned_off(world):
@@ -127,7 +127,7 @@ async def test_purpose_takes_only_its_first_choice_when_off(world, monkeypatch):
     monkeypatch.setattr(smart_router, "check_capacity", capacity)
     assert await smart_router.resolve_model("p", 1, Db()) == ("openrouter", "two")
     wanted = await model_choice.first_choice(world, "p", Db())
-    assert model_choice.describe(("openrouter", "two"), wanted, set())["reason"] == model_choice.FULL
+    assert model_choice.describe(("openrouter", "two"), wanted, {})["reason"] == model_choice.FULL
     world["_values"]["model_fallback"] = "off"
     with pytest.raises(smart_router.SmartRouterError):
         await smart_router.resolve_model("p", 1, Db())
@@ -198,3 +198,49 @@ async def test_says_when_a_local_model_must_be_loaded(monkeypatch):
     assert not await local_models.must_start("kept")
     assert not await local_models.must_start("plain") and not await local_models.must_start("cloud")
     assert asked == ["http://host.docker.internal:8090/status"] * 2
+
+
+def test_the_reason_is_ours_and_not_the_providers_text():
+    class Failed(Exception):
+        def __init__(self, status):
+            super().__init__("my key is sk-123")
+            self.status_code = status
+
+    assert [model_choice.why(Failed(s)) for s in (404, 401, 403, 429, 500, None, "invalid")] == [
+        model_choice.GONE, model_choice.KEY, model_choice.KEY, model_choice.FULL, *[model_choice.FAILED] * 3]
+
+
+async def test_only_a_turn_on_a_local_model_holds_local_work_back(world, monkeypatch):
+    from app.core.priority import PriorityGate, background_scope
+
+    gate = PriorityGate()
+    monkeypatch.setattr(orch, "priority_gate", gate)
+    held = []
+    original = orch.switch_note
+    monkeypatch.setattr(orch, "switch_note", lambda e: held.append(gate.active) or original(e))
+
+    async def at_each_model():
+        held.clear()
+        async for e in orchestrator.stream_message("a", "q", turn=world["_run"]):
+            if e["type"] == "token":
+                held.append(gate.active)
+        assert gate.active == 0
+        return held[-1]
+
+    assert await at_each_model() == 0
+    world["fallback_provider"] = "local"  # moved from a hosted model to one here
+    assert await at_each_model() == 1
+    await orchestrator.route_message("a", "q", turn=world["_run"])
+    assert gate.active == 0 and gate.idle_seconds() < 5
+
+    with gate.turn(local=None) as turn:
+        turn.uses(True), turn.uses(True)
+        assert gate.active == 1
+        turn.uses(False), turn.uses(False)
+        assert gate.active == 0
+    turn.uses(True)  # over
+    assert gate.active == 0
+    with background_scope(), gate.turn(local=None) as turn:
+        turn.uses(True)
+        assert (gate.active, gate.background_runs) == (0, 1)
+    assert gate.background_runs == 0
