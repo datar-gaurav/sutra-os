@@ -375,6 +375,8 @@ async def fire_trigger(trigger_id: str, payload: dict | None = None, scheduled: 
         agent_id = trigger.agent_id
         prompt_template = trigger.prompt_template
         enforce = trigger.enforce_approvals
+        from app.core.agent_manager import agent_manager
+
         agent_config = agent_manager.config_of(agent)
 
     # Phase 2: Run the LLM call (may take minutes) — no DB session held open
@@ -385,7 +387,6 @@ async def fire_trigger(trigger_id: str, payload: dict | None = None, scheduled: 
     error_msg = None
     conversation_id = None
     try:
-        from app.core.agent_manager import agent_manager
         if not agent_manager.is_running(agent_id):
             await agent_manager.start_agent(agent_config)
 

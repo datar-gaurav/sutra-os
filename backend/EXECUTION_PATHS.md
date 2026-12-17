@@ -82,6 +82,7 @@ Nothing starts one by itself.
 | `core/thinking.py` | asks a model server what it supports | model |
 | `core/ollama_options.py` | asks Ollama about a model | model |
 | `core/local_embeddings.py` | embeddings on this Mac | model |
+| `core/local_models.py` | asks the model keeper on this Mac whether a model runs | model |
 | `core/stt_service.py` | speech to text | model |
 | `core/tts_service.py` | text to speech | model |
 | `core/voice_registry.py` | lists voices | model |

@@ -139,3 +139,62 @@ async def test_hidden_fallbacks_are_gone():
     from app.agents import factory
 
     assert "with_fallbacks(" not in inspect.getsource(factory)
+
+
+async def test_voice_agent_must_be_private_until_cloud_is_allowed(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from app.api.routes import assistant
+
+    values = {"default_typed_agent": "", "default_voice_agent": "", "voice_cloud_allowed": False}
+    monkeypatch.setattr(sys_settings, "get", values.get)
+
+    async def update(_db, new):
+        values.update(new)
+
+    async def about(_db, id_):
+        return {"agent_id": id_, "name": id_, "private": id_ == "mine"} if id_ in ("mine", "cloud") else None
+
+    monkeypatch.setattr(sys_settings, "update", update)
+    monkeypatch.setattr(assistant, "_about", about)
+    person, key = SimpleNamespace(via="session"), SimpleNamespace(via="api_key")
+
+    async def put(who=person, **kw):
+        return await assistant.set_defaults(assistant.Defaults(**kw), db=None, caller=who)
+
+    with pytest.raises(HTTPException) as no:
+        await put(voice_agent_id="cloud")
+    assert no.value.status_code == 422
+    for who, kw, status in [(key, {"typed_agent_id": "cloud"}, 403), (person, {"typed_agent_id": "gone"}, 404)]:
+        with pytest.raises(HTTPException) as no:
+            await put(who, **kw)
+        assert no.value.status_code == status
+    assert (await put(voice_agent_id="mine", typed_agent_id="cloud"))["typed"]["name"] == "cloud"
+    assert (await put(voice_agent_id="cloud", voice_cloud_allowed=True))["voice"]["name"] == "cloud"
+    with pytest.raises(HTTPException):  # it can't be taken back under a cloud agent
+        await put(voice_cloud_allowed=False)
+    assert values["default_voice_agent"] == "cloud"
+
+
+async def test_says_when_a_local_model_must_be_loaded(monkeypatch):
+    import httpx
+
+    from app.core import local_models
+
+    urls = {"kept": "http://host.docker.internal:8090/qwen/v1", "plain": "http://127.0.0.1:8080/v1", "cloud": "https://api.example.com/qwen/v1"}
+    monkeypatch.setattr(local_models.llm_registry, "base_url", urls.get)
+    state, asked = ["stopped"], []
+
+    def answer(request):
+        asked.append(str(request.url))
+        return httpx.Response(200, json={"models": {"qwen": {"state": state[0]}}})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(local_models.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer)))
+    assert await local_models.must_start("kept")
+    state[0] = "ready"
+    assert not await local_models.must_start("kept")
+    assert not await local_models.must_start("plain") and not await local_models.must_start("cloud")
+    assert asked == ["http://host.docker.internal:8090/status"] * 2

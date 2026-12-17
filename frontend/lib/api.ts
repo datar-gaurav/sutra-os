@@ -242,6 +242,7 @@ export interface ChatMessage {
     role: "user" | "assistant" | "system" | "tool";
     content: string;
     tool_calls: any | null;
+    model?: ReplyModel;
     created_at: string;
 }
 
@@ -861,6 +862,37 @@ export interface SystemSettingSchema {
     is_overridden: boolean;
     min?: number;
     max?: number;
+}
+
+export interface DefaultAgent {
+    agent_id: string;
+    name: string;
+    running: boolean;
+    private: boolean;
+    provider: string;
+    model: string;
+    purpose: string | null;
+}
+
+export interface AssistantDefaults {
+    typed: DefaultAgent | null;
+    voice: DefaultAgent | null;
+    voice_cloud_allowed: boolean;
+}
+
+export const assistantApi = {
+    get: () => apiFetch<AssistantDefaults>("/api/assistant/defaults"),
+    set: (update: { typed_agent_id?: string; voice_agent_id?: string; voice_cloud_allowed?: boolean }) =>
+        apiFetch<AssistantDefaults>("/api/assistant/defaults", { method: "PUT", body: JSON.stringify(update) }),
+};
+
+/** The model that wrote a reply. `instead_of` is set if it wasn't the agent's first choice. */
+export interface ReplyModel {
+    provider: string;
+    model: string;
+    local: boolean;
+    instead_of?: { provider: string; model: string };
+    reason?: string;
 }
 
 export const systemSettingsApi = {

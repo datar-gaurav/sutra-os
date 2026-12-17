@@ -17,6 +17,7 @@ from app.core.execution_profile import agent_is_private, allowed_tool_ids, profi
 from app.core.model_choice import about_reply
 from app.core.redact import redact, redact_text
 from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
+from app.core.system_settings import sys_settings
 from app.core.thinking import VOICE, request_kind
 from app.core.agent_manager import agent_manager
 from app.core.conversation_window import PrivateConversation, get_windowed_history
@@ -54,6 +55,7 @@ async def chat_capabilities(agent_id: str):
         "running": info is not None,
         "private": agent_is_private(info) if info else None,
         "tools": tools,
+        "voice_cloud_allowed": sys_settings.get("voice_cloud_allowed") is True,
     }
 
 

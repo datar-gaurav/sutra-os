@@ -25,6 +25,7 @@ from app.core.agent_manager import agent_manager
 from app.core.callbacks import UsageCallbackHandler
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
 from app.core.prompt_cache import prompt_cache
+from app.core.local_models import STARTING, must_start
 from app.core.model_choice import alternatives, describe, first_choice, may_switch, switch_note
 from app.core.model_errors import is_retriable, is_too_large
 from app.core.retry import RetryConfig, retry_with_backoff
@@ -411,7 +412,7 @@ class Orchestrator:
             refusal = tracing_refusal()
             if refusal:
                 return {"output": refusal, "error": True}
-            with priority_gate.turn():
+            with priority_gate.turn(), watchdog.turn(agent_id):
                 return await self._route_message_impl(
                     agent_id, message, chat_history, db, purpose_override_id=purpose_override_id, turn=turn,
                 )
@@ -720,10 +721,11 @@ class Orchestrator:
             if refusal:
                 yield {"type": "error", "content": refusal}
                 return
-            with priority_gate.turn():
+            with priority_gate.turn(), watchdog.turn(agent_id) as alive:
                 async for chunk in self._traced_stream(
                     agent_id, message, chat_history, db, purpose_override_id, turn,
                 ):
+                    alive()
                     yield chunk
 
     async def _traced_stream(
@@ -825,6 +827,8 @@ class Orchestrator:
             if note := switch_note(used):
                 logger.warning("Agent %s: %s", agent_id, note)
             yield used
+            if used["local"] and await must_start(routed_provider):
+                yield {"type": "status", "content": STARTING}
 
             cb = UsageCallbackHandler()
             config = run.config(callbacks=[cb], recursion_limit=self._get_recursion_limit(agent_id))

@@ -220,3 +220,27 @@ def test_worker_waits_for_nothing_else(env):
     env["DATABASE_URL"] = "postgresql+asyncpg://nobody@127.0.0.1:1/x"
     done = subprocess.run([sys.executable, "-c", WORKER], env=env, cwd=cwd, text=True, capture_output=True, timeout=60)
     assert done.returncode != 0 and "Refusing to start" in done.stderr and "Waiting" not in done.stdout
+
+
+# ── Private beside cloud ─────────────────────────────────────────────────────
+
+
+def _mixed(env, *args):
+    done = _run(env, ["-m", "tests.mixed_support", *args], timeout=400, DEPLOYMENT_PROFILE="connected", OPENAI_API_KEY="dummy")
+    line = next((x for x in done.stdout.splitlines() if x.startswith("REPORT ")), None)
+    assert line, done.stdout[-3000:] + done.stderr[-3000:]
+    return json.loads(line[7:])
+
+
+def test_nothing_private_leaves_while_cloud_agents_work(env):
+    """Private turns, cloud turns that try every reading tool, and background work, all at once."""
+    report = _mixed(env, "20")
+    assert report["sent"] > 100 and report["turns"]["private"] > 5 and report["turns"]["cloud"] > 20
+    assert len(report["tools"]) > 12
+    assert report["marked"] == 0, report["example"]
+    assert report["sent_by_private"] == []
+
+
+def test_the_mixed_test_would_notice(env):
+    report = _mixed(env, "8", "--no-rules")
+    assert report["marked"] > 0

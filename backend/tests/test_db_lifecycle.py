@@ -93,6 +93,7 @@ async def test_connection_released_after_model_error(turn):
 async def test_connection_released_when_client_disconnects(turn):
     o, db, ex = turn()
     gen = o.stream_message("a", "hi", db=db)
+    assert (await gen.__anext__())["type"] == "model"
     assert (await gen.__anext__())["type"] == "token"
     await gen.aclose()
     assert db.holding is False

@@ -202,7 +202,7 @@ async def test_two_empty_answers_are_an_error_not_silence(env, streaming):
     env.main.script = [[text("")], [text("  ")]]
     aid = await env.agent()
     if streaming:
-        assert [c["type"] for c in await stream(aid)] == ["error"]
+        assert [c["type"] for c in await stream(aid)] == ["model", "error"]
     else:
         result = await orchestrator.route_message(aid, "hi")
         assert result["error"] and "empty" in result["output"]
@@ -276,6 +276,7 @@ async def test_smart_routing_moves_on_without_repeating_the_tool(env, failure):
 
     env.mp.setattr("app.core.llm_queue.acquire_model", acquire)
     env.mp.setattr("app.core.llm_queue.finalize_usage", finalize)
+    env.mp.setattr(orch_mod, "first_choice", lambda *a: asyncio.sleep(0, ("guard-main", "m")))
     env.mp.setattr(orch_mod, "_fetch_memory_context", lambda *a: asyncio.sleep(0, ""))
     for name in ("_check_daily_token_budget", "_save_trace"):
         env.mp.setattr(orch_mod.Orchestrator, name, lambda self, *a, **k: asyncio.sleep(0))
@@ -286,6 +287,7 @@ async def test_smart_routing_moves_on_without_repeating_the_tool(env, failure):
     env.backup.script = [[text("from backup")]]
     aid = await env.agent(purpose_id="p")
     chunks = [c async for c in orchestrator.stream_message(aid, "hi", db=object())]
+    assert [c.get("instead_of") for c in chunks if c["type"] == "model"] == [None, {"provider": "guard-main", "model": "m"}]
     assert said(chunks) == "from backup" and len(env.sent) == (1 if failure == 503 else 0)
 
 

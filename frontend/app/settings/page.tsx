@@ -1,5 +1,6 @@
 "use client";
 
+import AssistantDefaults from "@/components/AssistantDefaults";
 import { useEffect, useState } from "react";
 import {
     Key,
@@ -316,6 +317,8 @@ export default function SettingsPage() {
                     Manage LLM providers, API keys, and system configuration
                 </p>
             </div>
+
+            <AssistantDefaults />
 
             {/* API Key Providers */}
             <div className="glass-card p-6">
