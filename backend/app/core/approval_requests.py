@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import func, select
 
@@ -25,9 +27,11 @@ _tasks: set[asyncio.Task] = set()
 
 
 async def decide(
-    approval_id: str, approve: bool, *, via: str, user_id: str | None, note: str | None = None
+    approval_id: str, approve: bool, *, via: str, user_id: str | None, note: str | None = None,
+    check: Callable[[Any, ApprovalRequest], Awaitable[str]] | None = None,
 ) -> ApprovalRequest:
-    if approve and via not in (SESSION, SCREEN):
+    """``check``: sees the locked request, refuses with Denied, and says by what it was really answered."""
+    if approve and not check and via not in (SESSION, SCREEN):
         raise Denied("Only a signed-in person or a screen you allowed can approve this.", 403)
     async with async_session_factory() as db:
         req = (await db.execute(select(ApprovalRequest).where(
@@ -42,6 +46,10 @@ async def decide(
             await db.commit()
             gate_stats.count(_kind_of(req), "request", "expired")
             raise Denied("Approval request has expired", 400)
+        if check:
+            via = await check(db, req)
+        elif approve and via == SCREEN and (req.context or {}).get("automation"):
+            raise Denied("Another app has to say which step it showed (/api/action-approvals).", 422)
         req.status = (ApprovalStatus.approved if approve else ApprovalStatus.rejected).value
         req.reviewer_user_id, req.reviewer_note = user_id, note
         req.decided_at = datetime.now(timezone.utc)

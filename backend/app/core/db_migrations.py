@@ -447,6 +447,14 @@ MIGRATIONS: list[tuple[str, str]] = [
         "skills.drop.created_by_agent_id",
         "ALTER TABLE skills DROP COLUMN IF EXISTS created_by_agent_id",
     ),
+    (
+        "automation_runs.settled",
+        "ALTER TABLE automation_runs ADD COLUMN IF NOT EXISTS settled VARCHAR(12)",
+    ),
+    (
+        "automation_runs.settled_at",
+        "ALTER TABLE automation_runs ADD COLUMN IF NOT EXISTS settled_at TIMESTAMP WITH TIME ZONE",
+    ),
 ]
 
 

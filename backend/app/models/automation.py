@@ -30,6 +30,10 @@ class AutomationRun(Base, TimestampMixin):
     state: Mapped[str | None] = mapped_column(Text, nullable=True)  # private, encrypted; emptied at the end
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # After outcome_unknown a person looks whether it happened: applied or not_applied. It is never repeated.
+    settled: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # As for agent runs: every claim raises the token, and a write must quote the current one.
     lease_token: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
