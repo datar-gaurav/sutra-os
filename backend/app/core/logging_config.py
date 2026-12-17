@@ -9,6 +9,7 @@ from app.middleware.correlation import get_request_id
 # Patterns that look like secrets — matched case-insensitively against log messages.
 _SECRET_PATTERNS = [
     re.compile(r"(sk-sutra_)[a-zA-Z0-9]{8,}", re.IGNORECASE),
+    re.compile(r"(/bot)\d{5,}:[A-Za-z0-9_-]{20,}"),  # Telegram has the token in its addresses
     re.compile(r"(Bearer\s+)[a-zA-Z0-9\-_.]+", re.IGNORECASE),
     re.compile(r"((?:api[_-]?key|secret[_-]?key|token|password|encryption[_-]?key)\s*[=:]\s*)\S+", re.IGNORECASE),
 ]
@@ -29,6 +30,11 @@ class CorrelationFilter(logging.Filter):
         return True
 
 
+def _argument(value: object) -> object:
+    """Also things that are no text but print as some, such as the address that httpx logs. Numbers stay for %d."""
+    return value if value is None or isinstance(value, (int, float)) else _redact(str(value))
+
+
 class SecretRedactionFilter(logging.Filter):
     """Redacts common secret patterns from log messages."""
 
@@ -37,10 +43,9 @@ class SecretRedactionFilter(logging.Filter):
             record.msg = _redact(record.msg)
         if record.args:
             if isinstance(record.args, dict):
-                record.args = {k: _redact(str(v)) if isinstance(v, (str, BaseException)) else v for k, v in record.args.items()}
+                record.args = {k: _argument(v) for k, v in record.args.items()}
             elif isinstance(record.args, tuple):
-                record.args = tuple(
-                    _redact(str(a)) if isinstance(a, (str, BaseException)) else a for a in record.args)
+                record.args = tuple(_argument(a) for a in record.args)
         if record.exc_info and not record.exc_text:
             record.exc_text = _redact(logging.Formatter().formatException(record.exc_info))  # formatters reuse it
         return True

@@ -81,3 +81,18 @@ def test_logs_hide_credentials_in_exceptions_too():
         record = logging.LogRecord("x", logging.ERROR, "f", 1, "failed: %s", (e,), sys.exc_info())
     SecretRedactionFilter().filter(record)
     assert secret not in logging.Formatter().format(record)
+
+
+def test_a_token_inside_an_address_stays_out_of_the_log():
+    import logging
+
+    import httpx
+
+    from app.core.logging_config import SecretRedactionFilter
+
+    token = "1234567890:" + "AAFh" * 8
+    url = httpx.URL(f"https://api.telegram.org/bot{token}/getMe")
+    for args in ((url, 200), (str(url), 200)):
+        record = logging.LogRecord("httpx", logging.INFO, "", 0, 'HTTP Request: POST %s "%d"', args, None)
+        SecretRedactionFilter().filter(record)
+        assert token not in record.getMessage() and "/getMe" in record.getMessage() and "200" in record.getMessage()
