@@ -12,7 +12,8 @@ router = APIRouter(prefix="/settings/system", tags=["settings"])
 
 
 # With these a program could let itself act without approval.
-_PROTECTED = {"tool_gate_mode", "read_only_tools", "execution_profile"}
+_PROTECTED = {"tool_gate_mode", "read_only_tools", "execution_profile", "default_typed_agent", "default_voice_agent",
+              "voice_cloud_allowed"}
 
 
 class SystemSettingsUpdate(BaseModel):

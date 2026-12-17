@@ -62,6 +62,10 @@ MIGRATIONS: list[tuple[str, str]] = [
         "conversations.untrusted",
         "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS untrusted BOOLEAN NOT NULL DEFAULT FALSE",
     ),
+    # Written in a private turn: never read by an open one (app/db/privacy.py)
+    *((f"{table}.private", f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS private BOOLEAN NOT NULL DEFAULT FALSE")
+      for table in ("memories", "tasks", "project_decisions", "conversations", "error_logs", "execution_traces", "agent_goals",
+                    "rag_documents", "document_chunks")),
     # ── S1: which model embedded a chunk ─────────────────────────────────────
     (
         "document_chunks.embedding_model",
@@ -442,6 +446,14 @@ MIGRATIONS: list[tuple[str, str]] = [
     (
         "skills.drop.created_by_agent_id",
         "ALTER TABLE skills DROP COLUMN IF EXISTS created_by_agent_id",
+    ),
+    (
+        "automation_runs.settled",
+        "ALTER TABLE automation_runs ADD COLUMN IF NOT EXISTS settled VARCHAR(12)",
+    ),
+    (
+        "automation_runs.settled_at",
+        "ALTER TABLE automation_runs ADD COLUMN IF NOT EXISTS settled_at TIMESTAMP WITH TIME ZONE",
     ),
 ]
 

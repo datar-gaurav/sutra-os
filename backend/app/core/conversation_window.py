@@ -7,9 +7,16 @@ import math
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.conversation import Message
+from app.core.execution_profile import is_private
+from app.models.conversation import Conversation, Message
 
 logger = logging.getLogger(__name__)
+
+class PrivateConversation(PermissionError):
+    def __init__(self):
+        super().__init__("This conversation was private to this Mac, and the agent may now use a cloud model. "
+                         "Start a new conversation.")
+
 
 def _get_window_size() -> int:
     from app.core.system_settings import sys_settings
@@ -43,6 +50,9 @@ async def get_windowed_history(
     Returns:
         List of {"role": str, "content": str} dicts
     """
+    # It began while this agent was private. What was said then doesn't go to a cloud model now.
+    if not is_private() and await db.scalar(select(Conversation.private).where(Conversation.id == conversation_id)):
+        raise PrivateConversation
     # Count total messages
     count_result = await db.execute(
         select(func.count(Message.id)).where(

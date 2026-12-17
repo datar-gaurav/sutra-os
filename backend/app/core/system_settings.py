@@ -22,7 +22,26 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "description": "'standard', or 'private_local' to keep every agent and background job on this machine",
     },
 
+    # ── Assistant (the card in Settings, app/api/routes/assistant.py) ────────
+    "default_typed_agent": {
+        "type": "str", "group": "Assistant", "label": "Default Agent for Typed Messages",
+        "description": "Agent ID", "default": "",
+    },
+    "default_voice_agent": {
+        "type": "str", "group": "Assistant", "label": "Default Agent for Voice",
+        "description": "Agent ID", "default": "",
+    },
+    "voice_cloud_allowed": {
+        "type": "bool", "group": "Assistant", "label": "Cloud Models for Voice",
+        "description": "What you say may go to the voice agent's cloud model", "default": False,
+    },
+
     # ── Resilience ──────────────────────────────────────────────────────────
+    "model_fallback": {
+        "type": "str", "group": "Resilience", "label": "When a Model Fails",
+        "description": "'say': use the agent's next model and say so; 'off': report the failure. "
+                       "Private agents only ever use models on this machine",
+    },
     "llm_retry_max_retries": {
         "type": "int", "group": "Resilience", "label": "LLM Retry Max Attempts",
         "description": "Maximum number of retries for failed LLM calls",

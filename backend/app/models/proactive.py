@@ -109,3 +109,14 @@ class CountKey(Base):
     user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     key: Mapped[str] = mapped_column(Text, nullable=False)
     not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # when counts were last deleted
+
+
+class Trial(Base):
+    """A time when the assistant was being tested (app/core/proactive/trials.py)."""
+
+    __tablename__ = "proactive_trials"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    note: Mapped[str] = mapped_column(String(100), nullable=False)
+    began_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

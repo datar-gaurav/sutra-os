@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
 from app.core import action_policy
+from app.core.conversation_window import PrivateConversation
 from app.core.turn_run import UnsafeToRetry
 from app.db.session import async_session_factory
 from app.models.action_approval import ActionApproval
@@ -260,8 +261,11 @@ async def create(
             # Another agent's conversation may hold what this agent must not see.
             if conversation is None or conversation.agent_id != run.agent_id:
                 raise RunConflict("Conversation not found", 404)
+            if conversation.private and not private:
+                raise RunConflict(str(PrivateConversation()))
         elif not request.get("automation"):  # its steps aren't conversations
-            conversation = Conversation(agent_id=run.agent_id, title=request["message"][:100], source="ui")
+            conversation = Conversation(agent_id=run.agent_id, title=request["message"][:100], source="ui",
+                                        private=private)
             db.add(conversation)
             await db.flush()
         if conversation is not None and (request.get("untrusted") or conversation.untrusted):

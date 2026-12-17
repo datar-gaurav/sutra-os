@@ -1,0 +1,21 @@
+{
+  "listen": "127.0.0.1:8090",
+  "idle_minutes": 10,
+  "models": {
+    "qwen": {
+      "url": "http://127.0.0.1:8080",
+      "start": ["~/models/launch_server.sh", "everyday"],
+      "ready": "/health",
+      "key_file": "~/models/.api-key",
+      "memory_gb": 10
+    },
+    "ollama": {
+      "url": "http://127.0.0.1:11434",
+      "start": ["/opt/homebrew/bin/ollama", "serve"],
+      "ready": "/api/version",
+      "light_paths": ["/api/embed", "/api/tags", "/api/version", "/v1/embeddings"],
+      "memory_gb": 4,
+      "env": {"OLLAMA_MAX_LOADED_MODELS": "2", "OLLAMA_KEEP_ALIVE": "5m"}
+    }
+  }
+}

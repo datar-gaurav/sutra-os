@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 CONNECTED = "connected"
 _NOWHERE = "192.0.2.1"
+_verified = False  # the ways out were tried
 
 
 class NetworkProtectionError(RuntimeError):
@@ -50,7 +51,7 @@ def status() -> dict[str, Any]:
     return {
         "deployment_profile": configured() or "not set",
         "private_local": ep.system_profile() == ep.PRIVATE_LOCAL,
-        "protection_verified": ep.deployment_locked(),
+        "protection_verified": ep.deployment_locked() or _verified and not ep.unprotected,
         "blocked": dict(ep.blocked_counts),
     }
 
@@ -75,7 +76,24 @@ async def establish(db: Any) -> bool:
         ep.lock_deployment()
         await verify()
         logger.info("Private Local deployment: network protection verified.")
+    else:
+        await _protect_private_turns(await ep.agents_are_private(db))
     return private
+
+
+async def _protect_private_turns(needed: bool) -> None:
+    """Private agents beside open ones get the same protection, or don't run."""
+    ep.unprotected = None
+    try:
+        with ep.profile_scope(True):
+            await verify()
+    except NetworkProtectionError as e:
+        if needed:
+            raise
+        ep.unprotected = str(e)
+        logger.warning("No private_local agent can be started here. %s", e)
+    else:
+        logger.info("Connected deployment: protection of private turns verified.")
 
 
 async def jobs_may_go_out() -> bool:
@@ -110,6 +128,8 @@ async def verify() -> None:
                 problems.append(f"{name} was not blocked ({type(e).__name__})")
             else:
                 problems.append(f"{name} was not blocked")
+    global _verified
+    _verified = True
     if problems:
         raise NetworkProtectionError("Private Local network protection doesn't hold: " + "; ".join(problems))
 

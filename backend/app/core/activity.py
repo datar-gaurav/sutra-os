@@ -72,7 +72,7 @@ async def _automations(db: Any, user_id: str) -> list[dict]:
     for row in [*open_, *ended]:
         review, until = reviews.get(row.id), None
         if row.status in FINISHED:
-            state, group = row.status, NEEDS_YOU if row.status == "outcome_unknown" else DONE
+            state, group = row.status, NEEDS_YOU if row.status == "outcome_unknown" and not row.settled else DONE
         elif any(states.get(run) == "outcome_unknown" for run in row.waiting_on or []):
             state, group = "outcome_unknown", NEEDS_YOU
         elif times := [asked[run] for run in row.waiting_on or [] if run in asked]:

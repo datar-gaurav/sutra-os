@@ -195,6 +195,22 @@ async def cancel(id_: str, user_id: str) -> AutomationRun | None:
     return row
 
 
+async def settle(id_: str, user_id: str, outcome: str) -> AutomationRun | None:
+    """It was cut off during an effect and has ended. A person says whether that happened; nothing starts again."""
+    async with store.session() as db:
+        row = (await db.execute(select(AutomationRun).where(
+            AutomationRun.id == id_, AutomationRun.user_id == user_id, AutomationRun.status == "outcome_unknown",
+        ).with_for_update())).scalar_one_or_none()
+        if row is not None and row.settled != outcome:
+            from app.core.action_approvals import audit
+
+            row.settled, row.settled_at = outcome, func.now()
+            audit(db, user_id, "automation.settled", "automation", id_, {"outcome": outcome})
+            await db.commit()
+            await db.refresh(row)
+        return row
+
+
 async def give_up(id_: str, user_id: str, reason: str) -> None:
     """End one that waits for an agent run that can't go on."""
     async with store.session() as db:

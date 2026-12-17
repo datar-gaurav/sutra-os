@@ -13,6 +13,7 @@ from app.config import settings
 from app.core import automations, vault
 from app.core.proactive import counts, metrics, shadow, sources
 from app.core.proactive.rules import BY_NAME
+from app.core.proactive.trials import real
 from app.core.security import get_current_user
 from app.db.session import get_db
 from app.models.proactive import MissedOpportunity, Suggestion
@@ -48,7 +49,7 @@ def _shown(s: Suggestion) -> dict:
 async def suggestions(user=Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Those to rate first, then the latest rated ones."""
     rows = (await db.execute(select(Suggestion).where(
-        Suggestion.user_id == user.id, Suggestion.facts.is_not(None)).order_by(
+        Suggestion.user_id == user.id, Suggestion.facts.is_not(None), real(Suggestion.created_at)).order_by(
         Suggestion.answer.is_not(None), Suggestion.created_at.desc()).limit(100))).scalars()
     return [_shown(s) for s in rows]
 

@@ -24,6 +24,7 @@ from sqlalchemy import delete, func, or_, select, text
 from app.config import settings
 from app.core import automations, vault
 from app.core.proactive import shadow
+from app.core.proactive.trials import real
 from app.db.session import async_session_factory
 from app.models.action_approval import ActionApproval
 from app.models.approval_request import ApprovalRequest
@@ -76,7 +77,7 @@ class _Week:
     async def automations(self, secret: set[str]) -> None:
         for kind, id_, status, at in (await self.db.execute(select(
                 AutomationRun.kind, AutomationRun.source_id, AutomationRun.status, AutomationRun.finished_at).where(
-                AutomationRun.user_id == self.user_id, self._in(AutomationRun.finished_at), AutomationRun.kind != "review",
+                AutomationRun.user_id == self.user_id, self._in(AutomationRun.finished_at), real(AutomationRun.created_at), AutomationRun.kind != "review",
                 AutomationRun.status.in_(("succeeded", "failed", "outcome_unknown"))))).all():
             self.add("automations", "automation_failed", f"{kind}:{id_}", slot=at.astimezone(shadow.zone()).hour, n=status == "failed")
 
@@ -84,16 +85,16 @@ class _Week:
         gate_of = ApprovalRequest.context["automation"].as_string()
         for kind, id_, status in (await self.db.execute(select(AutomationRun.kind, AutomationRun.source_id, ApprovalRequest.status).join(
                 ApprovalRequest, gate_of == AutomationRun.id).where(
-                AutomationRun.user_id == self.user_id, self._in(ApprovalRequest.created_at), ApprovalRequest.status != "pending"))).all():
+                AutomationRun.user_id == self.user_id, self._in(ApprovalRequest.created_at), real(ApprovalRequest.created_at), ApprovalRequest.status != "pending"))).all():
             self.add("approvals", "gate_refused", f"{kind}:{id_}", n=status in ("rejected", "expired"))
         for tool, status in (await self.db.execute(select(ActionApproval.tool, ActionApproval.status).where(
-                ActionApproval.user_id == self.user_id, self._in(ActionApproval.created_at),
+                ActionApproval.user_id == self.user_id, self._in(ActionApproval.created_at), real(ActionApproval.created_at),
                 ActionApproval.status.in_(("approved", "rejected", "expired"))))).all():
             self.add("approvals", "action_refused", tool, n=status != "approved")
 
     async def reviews(self, secret: set[str]) -> None:
         for repo, result in (await self.db.execute(select(Review.repo, Review.result).where(
-                Review.user_id == self.user_id, self._in(Review.created_at), Review.result.in_(("passed", "failed", "flaky"))))).all():
+                Review.user_id == self.user_id, self._in(Review.created_at), real(Review.created_at), Review.result.in_(("passed", "failed", "flaky"))))).all():
             if repo.casefold() not in secret:
                 self.add("reviews", "tests_broken", repo, repo, n=result == "failed")
 
@@ -102,7 +103,7 @@ class _Week:
         found: dict[str, Counter] = {}
         for title, project, slug in (await self.db.execute(select(Conversation.title, Project.name, Project.slug).outerjoin(
                 Project, Project.id == Conversation.project_id).where(
-                self._in(Conversation.created_at), Conversation.source == "ui", Conversation.untrusted.is_(False)))).all():
+                self._in(Conversation.created_at), real(Conversation.created_at), Conversation.source == "ui", Conversation.untrusted.is_(False)))).all():
             if {(project or "").casefold(), (slug or "").casefold()} & secret:
                 continue
             if len(words := normal(title or "")) >= 8:  # "hi" isn't a task

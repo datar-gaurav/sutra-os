@@ -14,11 +14,13 @@ from app.api.schemas import ChatRequest, ChatResponse
 from app.composed_agents.runner import run_once as composed_run_once
 from app.core import action_policy
 from app.core.execution_profile import agent_is_private, allowed_tool_ids, profile_scope, tool_limit, turn_allowlist
+from app.core.model_choice import about_reply
 from app.core.redact import redact, redact_text
 from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
+from app.core.system_settings import sys_settings
 from app.core.thinking import VOICE, request_kind
 from app.core.agent_manager import agent_manager
-from app.core.conversation_window import get_windowed_history
+from app.core.conversation_window import PrivateConversation, get_windowed_history
 from app.core.orchestrator import orchestrator
 from app.config import settings
 from app.core.rate_limiter import limiter
@@ -53,6 +55,7 @@ async def chat_capabilities(agent_id: str):
         "running": info is not None,
         "private": agent_is_private(info) if info else None,
         "tools": tools,
+        "voice_cloud_allowed": sys_settings.get("voice_cloud_allowed") is True,
     }
 
 
@@ -282,8 +285,11 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     await save_explicit_fact(db, agent, payload.message)
 
     # Load chat history (windowed — summary + recent messages for long conversations)
-    with profile_scope(agent_is_private(agent)):
-        chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
+    try:
+        with profile_scope(agent_is_private(agent)):
+            chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
+    except PrivateConversation as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
 
     # Prepend switch notice to message if project changed
     effective_message = payload.message
@@ -309,7 +315,7 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
         conversation_id=conversation.id,
         role="assistant",
         content=redact_text(result["output"]),
-        tool_calls={"steps": redact(result["intermediate_steps"])} if result.get("intermediate_steps") else None,
+        tool_calls=about_reply(result.get("intermediate_steps"), result.get("model")),
     )
     db.add(assistant_msg)
     await db.flush()
@@ -391,8 +397,11 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     await save_explicit_fact(db, agent, payload.message)
 
     # Load chat history (windowed — summary + recent messages for long conversations)
-    with profile_scope(agent_is_private(agent)):
-        chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
+    try:
+        with profile_scope(agent_is_private(agent)):
+            chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
+    except PrivateConversation as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
 
     conversation_id, untrusted = conversation.id, conversation.untrusted
     agent_id = payload.agent_id
@@ -416,6 +425,7 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     async def _events():
         full_response = ""
         intermediate_steps = []
+        used = None
 
         # Send conversation ID first
         yield f"data: {json.dumps({'type': 'meta', 'conversation_id': conversation_id})}\n\n"
@@ -433,6 +443,10 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
         ):
             if chunk["type"] == "token":
                 full_response += chunk["content"]
+            elif chunk["type"] == "fallback":
+                full_response = ""  # the next model starts the answer again
+            elif chunk["type"] == "model":
+                used = chunk
             elif chunk["type"] == "tool_start":
                 intermediate_steps.append(chunk)
             yield f"data: {json.dumps(chunk)}\n\n"
@@ -445,7 +459,7 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
                     conversation_id=conversation_id,
                     role="assistant",
                     content=redact_text(full_response),
-                    tool_calls={"steps": redact(intermediate_steps)} if intermediate_steps else None,
+                    tool_calls=about_reply(intermediate_steps, used),
                 )
                 save_db.add(assistant_msg)
                 extract_immediately = await after_turn(

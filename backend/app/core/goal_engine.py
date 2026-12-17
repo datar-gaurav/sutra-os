@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app.core import automations
 from app.core.execution_profile import agents_are_private
+from app.core.model_choice import about_reply
 from app.db.session import async_session_factory
 from app.models.agent import Agent
 from app.models.checkin import AgentCheckIn
@@ -156,22 +157,7 @@ async def run_checkin(agent_id: str, scheduled: bool = False) -> AgentCheckIn | 
             from app.core.agent_manager import agent_manager
             if not agent_manager.is_running(agent_id):
                 # Start agent temporarily for check-in
-                config = {
-                    "id": agent.id,
-                    "name": agent.name,
-                    "system_prompt": agent.system_prompt,
-                    "llm_provider": agent.llm_provider,
-                    "llm_model": agent.llm_model,
-                    "temperature": agent.temperature,
-                    "max_tokens": agent.max_tokens,
-                    "enabled_tools": agent.enabled_tools or [],
-                    "secondary_provider": agent.secondary_provider,
-                    "secondary_model": agent.secondary_model,
-                    "fallback_provider": agent.fallback_provider,
-                    "fallback_model": agent.fallback_model,
-                    "execution_profile": agent.execution_profile,
-                    "capabilities": agent.capabilities,
-                }
+                config = agent_manager.config_of(agent)
                 await agent_manager.start_agent(config)
 
             from app.core.action_policy import enforced_scope
@@ -389,22 +375,9 @@ async def fire_trigger(trigger_id: str, payload: dict | None = None, scheduled: 
         agent_id = trigger.agent_id
         prompt_template = trigger.prompt_template
         enforce = trigger.enforce_approvals
-        agent_config = {
-            "id": agent.id,
-            "name": agent.name,
-            "system_prompt": agent.system_prompt,
-            "llm_provider": agent.llm_provider,
-            "llm_model": agent.llm_model,
-            "temperature": agent.temperature,
-            "max_tokens": agent.max_tokens,
-            "enabled_tools": agent.enabled_tools or [],
-            "secondary_provider": agent.secondary_provider,
-            "secondary_model": agent.secondary_model,
-            "fallback_provider": agent.fallback_provider,
-            "fallback_model": agent.fallback_model,
-            "execution_profile": agent.execution_profile,
-            "capabilities": agent.capabilities,
-        }
+        from app.core.agent_manager import agent_manager
+
+        agent_config = agent_manager.config_of(agent)
 
     # Phase 2: Run the LLM call (may take minutes) — no DB session held open
     payload_str = json.dumps(payload, indent=2) if payload else "{}"
@@ -414,7 +387,6 @@ async def fire_trigger(trigger_id: str, payload: dict | None = None, scheduled: 
     error_msg = None
     conversation_id = None
     try:
-        from app.core.agent_manager import agent_manager
         if not agent_manager.is_running(agent_id):
             await agent_manager.start_agent(agent_config)
 
@@ -458,7 +430,7 @@ async def fire_trigger(trigger_id: str, payload: dict | None = None, scheduled: 
                     conversation_id=conversation_id,
                     role="assistant",
                     content=output,
-                    tool_calls={"steps": result.get("intermediate_steps", [])} if result.get("intermediate_steps") else None,
+                    tool_calls=about_reply(result.get("intermediate_steps"), result.get("model")),
                 )
                 db.add(assistant_msg)
 

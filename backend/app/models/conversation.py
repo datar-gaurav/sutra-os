@@ -3,10 +3,10 @@
 from sqlalchemy import Boolean, ForeignKey, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from .base import Base, TimestampMixin, generate_uuid
+from .base import Base, PrivateMixin, TimestampMixin, generate_uuid
 
 
-class Conversation(Base, TimestampMixin):
+class Conversation(Base, TimestampMixin, PrivateMixin):
     """A conversation thread with an agent."""
 
     __tablename__ = "conversations"

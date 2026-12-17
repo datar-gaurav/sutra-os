@@ -85,7 +85,7 @@ async def from_sutra(db: Any, user_id: str, now: datetime) -> None:
     for run in ended:
         if run.kind != "review":
             sources.setdefault((run.kind, run.source_id), []).append(run)
-        if run.status == "outcome_unknown":
+        if run.status == "outcome_unknown" and not run.settled:
             found[f"unknown:{run.id}"] = ("outcome_unknown", {"name": redact_text(run.name)}, run.finished_at + RECENT)
     for (kind, id_), runs in sources.items():  # newest first
         times = next((n for n, run in enumerate(runs) if run.status != "failed"), len(runs))

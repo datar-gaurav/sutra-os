@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core import action_approvals as approvals
-from app.core import automations
+from app.core import automations, gates
 from app.core.runs.executor import run_executor
 from app.core.security import Caller, get_caller, require_session
 from app.models.action_approval import ActionApproval, ApprovalDevice
@@ -59,11 +59,14 @@ async def _try(operation):
 
 
 @router.get("/")
-async def list_open(run_id: str | None = None, caller: Caller = Depends(get_caller)):
-    """What is waiting for this user now."""
+async def list_open(run_id: str | None = None, steps: bool = False, caller: Caller = Depends(get_caller)):
+    """What is waiting for this user now. ``steps``: also workflows waiting at an approval step (app/core/gates.py)."""
     open_ = await approvals.list_open(caller.user.id, run_id)
     automation = await automations.of_runs([a.run_id for a in open_ if a.run_id])
-    return [{**_approval(a), "automation": automation.get(a.run_id)} for a in open_]
+    found = [{**_approval(a), "automation": automation.get(a.run_id)} for a in open_]
+    if steps and run_id is None:
+        found += [g.shown() for g in await gates.list_open(caller.user.id)]
+    return found
 
 
 @router.get("/devices")
@@ -98,6 +101,10 @@ async def get_one(approval_id: str, caller: Caller = Depends(get_caller)):
 
 @router.post("/{approval_id}/decide")
 async def decide(approval_id: str, payload: Decision, caller: Caller = Depends(get_caller)):
+    if await gates.is_one(approval_id):
+        return await _try(gates.decide(
+            approval_id, caller.user.id, payload.approve, payload.digest, via=caller.via,
+            device_id=payload.device_id, signature=payload.signature))
     decided = await _try(approvals.decide(
         approval_id, caller.user.id, payload.approve, payload.digest, via=caller.via,
         device_id=payload.device_id, signature=payload.signature))

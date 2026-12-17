@@ -151,13 +151,14 @@ async def test_a_run_with_a_tool(env):
     row = await until(run, "succeeded")
     evts = await events(run)
     assert [e.seq for e in evts] == list(range(1, len(evts) + 1))
-    assert [e.type for e in evts if e.type != "token"] == ["queued", "started", "tool_start", "tool_end", "succeeded"]
+    assert [e.type for e in evts if e.type != "token"] == ["queued", "started", "model", "tool_start", "tool_end", "succeeded"]
     assert row.result == replay(evts) == "Sending. All done."
     assert done(env) == ["send_note:x"]
     assert [(e.tool, e.status) for e in await effects(env, run)] == [("send_note", "returned")]
     async with env.db() as db:
         msgs = (await db.execute(select(Message).order_by(Message.created_at))).scalars().all()
         assert [(m.role, m.content) for m in msgs] == [("user", "send it"), ("assistant", row.result)]
+        assert msgs[1].tool_calls["model"]["model"] and msgs[1].tool_calls["steps"]
         assert (await db.execute(select(func.count()).select_from(RunCheckpoint))).scalar() == 0
 
 
