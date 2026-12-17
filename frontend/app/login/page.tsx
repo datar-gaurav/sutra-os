@@ -4,9 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { authApi } from "@/lib/api";
 import { authStorage } from "@/lib/auth";
-import { DM_Sans } from "next/font/google";
+import { dmSans } from "@/lib/fonts";
 
-const dmSans = DM_Sans({ subsets: ["latin"], weight: ["800"] });
 
 export default function LoginPage() {
     const router = useRouter();
