@@ -59,9 +59,10 @@ def _cfg(base, **kw):
     return {**base, "llm_provider": "local", "llm_model": "m", **kw}
 
 
-def test_no_fallback_chain_for_private_agents():
+def test_no_hidden_fallback_chain():
+    """The orchestrator moves to another model and says so (test_model_choice.py)."""
     cfg = {"fallback_provider": "groq", "fallback_model": "llama"}
-    assert hasattr(factory.build_agent_shell(_cfg(STANDARD, **cfg)).llm, "fallbacks")
+    assert not hasattr(factory.build_agent_shell(_cfg(STANDARD, **cfg)).llm, "fallbacks")
     assert not hasattr(factory.build_agent_shell(_cfg(PRIVATE, **cfg)).llm, "fallbacks")
 
 

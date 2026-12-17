@@ -12,6 +12,7 @@ def _utcnow() -> datetime:
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.execution_profile import in_open_turn
 from app.db.session import async_session_factory
 from app.models.evolve import (
     EvolveRun,
@@ -24,6 +25,7 @@ from app.models.evolve import (
 logger = logging.getLogger(__name__)
 
 
+@in_open_turn
 async def run_daily_analysis() -> EvolveRun:
     """Analyze platform health, errors, and performance. Generate suggestions."""
     async with async_session_factory() as db:
@@ -135,6 +137,7 @@ async def run_daily_analysis() -> EvolveRun:
     return run
 
 
+@in_open_turn
 async def run_competitor_monitor() -> EvolveRun:
     """Monitor competitor repos for new releases and generate gap analysis."""
     async with async_session_factory() as db:

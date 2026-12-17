@@ -25,7 +25,9 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import BaseTool
 from langgraph.prebuilt import ToolNode, create_react_agent
 
+from app.core import execution_profile as ep
 from app.core.execution_profile import (
+    PrivacyViolation,
     agent_is_private,
     allowed_tool_ids,
     guard_tools,
@@ -109,7 +111,11 @@ def _build_simple_chain(llm, system_prompt: str):
 
 
 def _resolve_llm(agent_config: dict[str, Any]) -> tuple[Any | None, str]:
-    """Resolve primary LLM + fallbacks from config. Returns (llm_or_None, effective_provider)."""
+    """The agent's own model: (llm_or_None, effective_provider).
+
+    Its other models aren't wrapped in here, because LangChain would move to them unnoticed.
+    The orchestrator does it and says so (app/core/model_choice.py).
+    """
     effective_provider = agent_config.get("llm_provider", "") or ""
     has_purpose = bool(agent_config.get("purpose_id"))
 
@@ -130,28 +136,6 @@ def _resolve_llm(agent_config: dict[str, Any]) -> tuple[Any | None, str]:
         )
         return None, effective_provider
 
-    if is_private():
-        # A private turn fails visibly; it never moves to another model.
-        return llm, effective_provider
-
-    fallbacks = []
-    for prov_key, mod_key in (("secondary_provider", "secondary_model"),
-                              ("fallback_provider", "fallback_model")):
-        prov, model = agent_config.get(prov_key), agent_config.get(mod_key)
-        if prov and model:
-            try:
-                fb = llm_registry.get_chat_model(
-                    provider=prov,
-                    model=model,
-                    temperature=agent_config.get("temperature", 0.7),
-                    max_tokens=agent_config.get("max_tokens", 4096),
-                    streaming=True,
-                )
-                fallbacks.append(fb)
-            except Exception as e:
-                logger.warning(f"Failed to initialize {prov_key} LLM: {e}")
-    if fallbacks:
-        llm = llm.with_fallbacks(fallbacks)
     return llm, effective_provider
 
 
@@ -162,6 +146,8 @@ def build_agent_shell(agent_config: dict[str, Any]) -> AgentShell:
     base_tool_ids = list(agent_config.get("enabled_tools") or [])
 
     private = agent_is_private(agent_config)
+    if private and ep.unprotected:
+        raise PrivacyViolation(ep.unprotected)
     with profile_scope(private):
         llm, effective_provider = _resolve_llm(agent_config)
     supports_tools = bool(effective_provider) and llm_registry.provider_supports_tools(effective_provider)
@@ -208,7 +194,7 @@ def build_executor_for_turn(
     """
     llm = llm_override or shell.llm
     if llm is not None and llm_override is None and is_private() and not shell.private:
-        # Built for a standard agent, possibly with cloud fallbacks. Rebuild it
+        # Built for a standard agent, possibly on a cloud model. Rebuild it
         # under the active profile, which refuses anything that isn't local.
         llm, _ = _resolve_llm(shell.agent_config)
     if llm is None:

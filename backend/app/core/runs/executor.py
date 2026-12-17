@@ -329,6 +329,9 @@ class RunExecutor:
                         await reply.add(chunk["content"])
                     elif chunk["type"] == "fallback":
                         await reply.reset()
+                    elif chunk["type"] == "model":
+                        async with store.fenced(turn.lease) as (_db, locked):
+                            store.add_event(_db, locked, "model", {k: v for k, v in chunk.items() if k != "type"})
                     elif chunk["type"] == "error":
                         error = chunk["content"]
                 await reply.finish()

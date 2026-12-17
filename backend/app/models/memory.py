@@ -12,7 +12,7 @@ from enum import Enum as PyEnum
 from sqlalchemy import Boolean, DateTime, Enum, Float, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, TimestampMixin, generate_uuid
+from app.models.base import Base, PrivateMixin, TimestampMixin, generate_uuid
 
 
 class MemoryType(str, PyEnum):
@@ -27,7 +27,7 @@ class MemoryTier(str, PyEnum):
     archival = "archival"  # Long-term storage — compressed, infrequently accessed
 
 
-class Memory(Base, TimestampMixin):
+class Memory(Base, TimestampMixin, PrivateMixin):
     """Persistent memory for agents. agent_id=None means shared org-wide memory."""
 
     __tablename__ = "memories"

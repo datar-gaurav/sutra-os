@@ -5,7 +5,7 @@ from enum import Enum
 from sqlalchemy import JSON, Boolean, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from .base import Base, TimestampMixin, generate_uuid
+from .base import Base, PrivateMixin, TimestampMixin, generate_uuid
 
 
 class GoalStatus(str, Enum):
@@ -22,7 +22,7 @@ class GoalPriority(str, Enum):
     low = "low"
 
 
-class AgentGoal(Base, TimestampMixin):
+class AgentGoal(Base, TimestampMixin, PrivateMixin):
     """A persistent goal assigned to an agent."""
 
     __tablename__ = "agent_goals"

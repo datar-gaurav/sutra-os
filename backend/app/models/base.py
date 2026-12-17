@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, func
+from sqlalchemy import Boolean, DateTime, false, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -21,6 +21,12 @@ class TimestampMixin:
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class PrivateMixin:
+    """Marks what was written in a private turn. Open turns never read it (app/db/privacy.py)."""
+
+    private: Mapped[bool] = mapped_column(Boolean, server_default=false(), default=False, nullable=False)
 
 
 def generate_uuid() -> str:

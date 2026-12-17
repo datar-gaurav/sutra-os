@@ -21,6 +21,7 @@ Enforcement points:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import ipaddress
 import logging
@@ -47,6 +48,9 @@ _ceiling: contextvars.ContextVar[frozenset[str] | None] = contextvars.ContextVar
 
 # Tools a turn may call, whatever its agent has; None = no limit.
 _tool_limit: contextvars.ContextVar[frozenset[str] | None] = contextvars.ContextVar("tool_limit", default=None)
+
+# A turn or job whose model may be anywhere, so it must not read what private agents know.
+_open_turn: contextvars.ContextVar[bool] = contextvars.ContextVar("open_turn", default=False)
 
 # Outbound attempts refused since start, by enforcement point.
 blocked_counts: dict[str, int] = {}
@@ -77,6 +81,7 @@ def _block(point: str, message: str) -> PrivacyViolation:
 # ── Which profile applies ────────────────────────────────────────────────────
 
 
+unprotected: str | None = None  # why private agents can't run here, in a connected deployment
 _locked = False  # a Private Local deployment; see app/core/deployment.py
 
 
@@ -123,7 +128,8 @@ def profile_scope(private: bool, agent_config: dict[str, Any] | None = None):
     to the capabilities that agent holds.
     """
     if not private and not is_private():
-        yield
+        with open_scope() if agent_config is not None else contextlib.nullcontext():
+            yield
         return
     tokens = [(_active, _active.set(PRIVATE_LOCAL))]
     if agent_config is not None:
@@ -139,6 +145,40 @@ def profile_scope(private: bool, agent_config: dict[str, Any] | None = None):
                 # An abandoned stream can be closed from another task's context,
                 # where there is nothing to restore.
                 pass
+
+
+@contextmanager
+def open_scope():
+    """For a turn or job that may use a cloud model. Inside a private one it changes nothing."""
+    token = _open_turn.set(True)
+    try:
+        yield
+    finally:
+        try:
+            _open_turn.reset(token)
+        except ValueError:
+            pass  # an abandoned stream closed from another task
+
+
+def in_open_turn(job: Any) -> Any:
+    """Decorator: run this async job in an ``open_scope``."""
+    import functools
+
+    @functools.wraps(job)
+    async def run(*args, **kwargs):
+        with open_scope():
+            return await job(*args, **kwargs)
+
+    return run
+
+
+def hides_private() -> bool:
+    return _open_turn.get() and not is_private()
+
+
+def refuses_private_agent(agent: Any) -> bool:
+    """An open turn can't ask a private agent: the answer would go to the asking agent's model."""
+    return hides_private() and agent_is_private(agent)
 
 
 def held_capabilities(agent_config: dict[str, Any]) -> list[str]:
@@ -412,13 +452,8 @@ def _audit(event: str, args: tuple) -> None:
     # Catches what the HTTP hooks below don't: SMTP, raw sockets, DNS, other programs.
     if event not in _AUDITED:
         return
-    whole_system = system_profile() == PRIVATE_LOCAL
-    if not whole_system:
-        # A private turn beside standard ones: only public addresses are refused here,
-        # because in Docker Postgres and Redis sit on private ones.
-        if event == "socket.connect" and is_private() and not _network_granted.get() and _is_public(args[1]):
-            raise _block("socket", "connection to a public address")
-        return
+    if not is_private():
+        return  # an open turn, or the server itself, in a connected deployment
     if event in _PROGRAM_EVENTS:
         if not _programs_granted.get() and not _program_allowed(args):
             raise _block("program", f"starting {_program_name(args)!r}, whose connections can't be checked")
@@ -459,13 +494,6 @@ def _infrastructure_hosts() -> set[str]:
     return {(urlsplit(u).hostname or "").lower() for u in infrastructure_urls().values()} - {""}
 
 
-def _is_public(address: Any) -> bool:
-    try:
-        return ipaddress.ip_address(str(address[0]).split("%")[0]).is_global
-    except (ValueError, TypeError, IndexError):
-        return False
-
-
 def _address_allowed(host: str) -> bool:
     return is_local_host(host.split("%")[0]) or host in _resolved or host.lower() in _infrastructure_hosts()
 
@@ -504,6 +532,32 @@ def _program_allowed(args: tuple) -> bool:
         return len(argv) > 1 and str(argv[1]) in _LOCAL_GIT
     extra = {p.strip() for p in settings.private_local_allowed_programs.split(",") if p.strip()}
     return name in _LOCAL_PROGRAMS or name in extra
+
+
+def _carry_into_threads() -> None:
+    """A thread starts without knowing whose turn it works for. Work that a private turn hands on stays private."""
+    import concurrent.futures
+    import functools
+    import threading
+
+    submit = concurrent.futures.ThreadPoolExecutor.submit
+    start = threading.Thread.start
+
+    @functools.wraps(submit)
+    def private_submit(self, fn, /, *args, **kwargs):
+        if _active.get() == PRIVATE_LOCAL:
+            return submit(self, contextvars.copy_context().run, fn, *args, **kwargs)
+        return submit(self, fn, *args, **kwargs)
+
+    @functools.wraps(start)
+    def private_start(self):
+        # A pool's own threads outlive the turn that happened to need them first.
+        if _active.get() == PRIVATE_LOCAL and not self.name.startswith(("ThreadPoolExecutor", "asyncio_", "AnyIO")):
+            self.run = functools.partial(contextvars.copy_context().run, self.run)
+        return start(self)
+
+    concurrent.futures.ThreadPoolExecutor.submit = private_submit
+    threading.Thread.start = private_start
 
 
 _guard_installed = False
@@ -591,5 +645,6 @@ def install_network_guard() -> None:
             None, context.run, socket.getaddrinfo, host, port, family, type, proto, flags)
 
     asyncio.BaseEventLoop.getaddrinfo = loop_getaddrinfo
+    _carry_into_threads()
 
     sys.addaudithook(_audit)

@@ -23,6 +23,11 @@ SETTINGS_SCHEMA: dict[str, dict] = {
     },
 
     # ── Resilience ──────────────────────────────────────────────────────────
+    "model_fallback": {
+        "type": "str", "group": "Resilience", "label": "When a Model Fails",
+        "description": "'say': use the agent's next model and say so; 'off': report the failure. "
+                       "Private agents only ever use models on this machine",
+    },
     "llm_retry_max_retries": {
         "type": "int", "group": "Resilience", "label": "LLM Retry Max Attempts",
         "description": "Maximum number of retries for failed LLM calls",

@@ -337,6 +337,8 @@ def create_workflow_tools():
     async def get_workflow_details(workflow_id: str) -> str:
         """Get full details of a workflow including its node/edge structure,
         schedule, last run status, and the most recent execution logs."""
+        from app.core.execution_profile import agents_are_private, hides_private
+        from app.core.workflow_engine import _agents_in
         from app.db.session import async_session_factory
         from app.models.workflow import Workflow
 
@@ -371,6 +373,8 @@ def create_workflow_tools():
 
                 # Last 10 log entries
                 recent_logs = (workflow.last_run_logs or [])[-10:]
+                if hides_private() and await agents_are_private(db, await _agents_in(db, definition)):
+                    recent_logs = [{"type": "info", "message": "Not shown: a private agent took part."}]
 
                 return json.dumps({
                     "id": workflow.id,

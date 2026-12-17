@@ -25,6 +25,7 @@ from app.core.agent_manager import agent_manager
 from app.core.callbacks import UsageCallbackHandler
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
 from app.core.prompt_cache import prompt_cache
+from app.core.model_choice import alternatives, describe, first_choice, may_switch, switch_note
 from app.core.model_errors import is_retriable, is_too_large
 from app.core.retry import RetryConfig, retry_with_backoff
 from app.core.turn_run import (
@@ -208,6 +209,13 @@ async def _fetch_attached_skills(agent_id: str, db: AsyncSession) -> list:
         return []
 
 
+def can_switch(purpose_id: str | None, info: dict, failed: set[tuple[str, str]]) -> bool:
+    """Whether the turn may go on with another model after this one failed."""
+    if not may_switch():
+        return False
+    return bool(purpose_id) or bool(alternatives(info, failed))
+
+
 class Orchestrator:
     """Main orchestration engine that routes messages to agents and manages delegation."""
 
@@ -245,20 +253,27 @@ class Orchestrator:
         """Resolve executor for this turn — wraps the agent's shell with the
         skill overlay routed for this message.
 
-        Returns: (executor, provider, model, refresh_interval_hours)
-        For legacy agents: (executor, None, None, 24)
-        For purpose-based: (executor, provider, model, refresh_hours)
+        Returns: (executor, provider, model, refresh_interval_hours). The last is
+        None for an agent without a purpose: nothing was reserved for its model.
         """
         from app.agents.factory import build_executor_for_turn
 
         info = agent_manager.get_info(agent_id)
         shell = agent_manager.get_shell(agent_id)
         if shell is None:
-            return None, None, None, 24
+            return None, None, None, None
 
         purpose_id = purpose_override_id or (info.get("purpose_id") if info else None)
 
-        if purpose_id and db:
+        if purpose_id and db is None:
+            # Without this the agent's static model would answer, unnoticed.
+            from app.db.session import async_session_factory
+
+            async with async_session_factory() as own:
+                return await self._resolve_executor_for_request(
+                    agent_id, estimated_tokens, own, exclude, purpose_id, loaded_skills, checkpointer, tool_hook)
+
+        if purpose_id:
             from app.core.llm_queue import acquire_model
             from app.core.llm_registry import llm_registry
 
@@ -299,14 +314,27 @@ class Orchestrator:
             return executor, provider, model, refresh_hours
 
         # Legacy path: assemble per-turn executor from the cached shell
-        if not purpose_id:
-            # Covers an agent whose endpoint was moved off this machine, or whose
-            # profile was tightened, after its model client was built.
-            require_local_model(info.get("llm_provider", ""), info.get("llm_model", ""))
+        # Covers an agent whose endpoint was moved off this machine, or whose
+        # profile was tightened, after its model client was built.
+        provider, model = info.get("llm_provider", ""), info.get("llm_model", "")
+        require_local_model(provider, model)
+        llm = None
+        if (provider, model) in (exclude or ()):
+            others = alternatives(info, exclude)
+            if not others:
+                raise RuntimeError("No other model is set for this agent")
+            from app.core.llm_registry import llm_registry
+
+            provider, model = others[0]
+            llm = llm_registry.get_chat_model(
+                provider=provider, model=model, temperature=info.get("temperature", 0.7),
+                max_tokens=info.get("max_tokens", 4096), streaming=True,
+            )
         executor = build_executor_for_turn(
-            shell, loaded_skills=loaded_skills, checkpointer=checkpointer, tool_hook=tool_hook,
+            shell, loaded_skills=loaded_skills, llm_override=llm, provider_override=provider if llm else None,
+            checkpointer=checkpointer, tool_hook=tool_hook,
         )
-        return executor, None, None, 24
+        return executor, provider, model, None
 
     async def _route_skills(
         self,
@@ -424,7 +452,9 @@ class Orchestrator:
         # Resolve executor (smart routing or legacy) with automatic fallback
         routed_provider = None
         routed_model = None
-        refresh_hours = 24
+        refresh_hours = None
+        purpose_id = purpose_override_id or info.get("purpose_id")
+        wanted = await first_choice(info, purpose_id, db)
         excluded_models: set[tuple[str, str]] = set()
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
@@ -458,6 +488,10 @@ class Orchestrator:
                     "error": True,
                 }
 
+            used = describe((routed_provider, routed_model), wanted, excluded_models)
+            if note := switch_note(used):
+                logger.warning("Agent %s: %s", agent_id, note)
+
             cb = UsageCallbackHandler()
             config = run.config(callbacks=[cb], recursion_limit=self._get_recursion_limit(agent_id))
 
@@ -485,7 +519,7 @@ class Orchestrator:
                             input_tokens=estimated_input_tokens,
                         )
                     watchdog.heartbeat(agent_id)
-                    return {"output": cached, "intermediate_steps": []}
+                    return {"output": cached, "intermediate_steps": [], "model": used}
 
             await _release_connection(db)
 
@@ -516,7 +550,7 @@ class Orchestrator:
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
 
                 # Finalize usage tracking
-                if routed_provider and routed_model:
+                if refresh_hours is not None:
                     from app.core.llm_queue import finalize_usage
                     await finalize_usage(
                         routed_provider, routed_model,
@@ -549,11 +583,11 @@ class Orchestrator:
                 # Record heartbeat for watchdog
                 watchdog.heartbeat(agent_id)
 
-                return {"output": ai_content, "intermediate_steps": []}
+                return {"output": ai_content, "intermediate_steps": [], "model": used}
 
             except CircuitOpenError as e:
                 # Circuit open — try fallback if purpose-based
-                if routed_provider and routed_model:
+                if can_switch(purpose_id, info, excluded_models):
                     logger.warning(
                         f"Circuit open for {routed_provider}/{routed_model}, "
                         f"falling back to next model (attempt {attempt + 1})"
@@ -605,10 +639,10 @@ class Orchestrator:
                             input_tokens=estimated_input_tokens,
                         )
                     watchdog.heartbeat(agent_id)
-                    return {"output": output, "intermediate_steps": []}
+                    return {"output": output, "intermediate_steps": [], "model": used}
 
                 # Auto-fallback for retriable LLM errors (rate limit, model not found, etc.)
-                if routed_provider and routed_model and is_retriable(e):
+                if is_retriable(e) and can_switch(purpose_id, info, excluded_models):
                     logger.warning(
                         f"Retriable error on {routed_provider}/{routed_model}: {e} — "
                         f"falling back to next model (attempt {attempt + 1})"
@@ -639,7 +673,7 @@ class Orchestrator:
                                 input_tokens=estimate_messages_tokens(trimmed),
                             )
                         watchdog.heartbeat(agent_id)
-                        return {"output": ai_content, "intermediate_steps": []}
+                        return {"output": ai_content, "intermediate_steps": [], "model": used}
                     except Exception as retry_err:
                         logger.error(f"Emergency retry also failed for agent {agent_id}: {retry_err}")
                         latency_ms = int((time.monotonic() - start_ms) * 1000)
@@ -753,7 +787,9 @@ class Orchestrator:
         # Resolve executor (smart routing or legacy) with automatic fallback
         routed_provider = None
         routed_model = None
-        refresh_hours = 24
+        refresh_hours = None
+        purpose_id = purpose_override_id or info.get("purpose_id")
+        wanted = await first_choice(info, purpose_id, db)
         excluded_models: set[tuple[str, str]] = set()
         last_runtime_error: Exception | None = None
         max_fallback_attempts = 5
@@ -784,6 +820,11 @@ class Orchestrator:
             if not executor:
                 yield {"type": "error", "content": f"Agent {agent_id} is not running."}
                 return
+
+            used = describe((routed_provider, routed_model), wanted, excluded_models)
+            if note := switch_note(used):
+                logger.warning("Agent %s: %s", agent_id, note)
+            yield used
 
             cb = UsageCallbackHandler()
             config = run.config(callbacks=[cb], recursion_limit=self._get_recursion_limit(agent_id))
@@ -848,7 +889,7 @@ class Orchestrator:
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
 
                 # Finalize usage tracking
-                if routed_provider and routed_model:
+                if refresh_hours is not None:
                     from app.core.llm_queue import finalize_usage
                     await finalize_usage(
                         routed_provider, routed_model,
@@ -896,7 +937,7 @@ class Orchestrator:
                 except Exception:
                     pass
                 # Circuit open — try fallback if purpose-based
-                if routed_provider and routed_model:
+                if can_switch(purpose_id, info, excluded_models):
                     logger.warning(
                         f"Circuit open for {routed_provider}/{routed_model}, "
                         f"falling back to next model (attempt {attempt + 1})"
@@ -943,7 +984,7 @@ class Orchestrator:
                     return
 
                 # Auto-fallback for retriable LLM errors (rate limit, model not found, etc.)
-                if routed_provider and routed_model and is_retriable(e):
+                if is_retriable(e) and can_switch(purpose_id, info, excluded_models):
                     logger.warning(
                         f"Retriable error on {routed_provider}/{routed_model}: {e} — "
                         f"falling back to next model (attempt {attempt + 1})"

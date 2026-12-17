@@ -46,6 +46,9 @@ async_session_factory = async_sessionmaker(
 )
 
 
+import app.db.privacy  # noqa: E402, F401 — registers the rules for what private agents wrote
+
+
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """FastAPI dependency that yields an async database session."""
     async with async_session_factory() as session:

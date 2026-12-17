@@ -5,7 +5,7 @@ from enum import Enum as PyEnum
 from sqlalchemy import Boolean, Enum, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, TimestampMixin, generate_uuid
+from app.models.base import Base, PrivateMixin, TimestampMixin, generate_uuid
 
 
 class DocumentSourceType(str, PyEnum):
@@ -39,7 +39,7 @@ class KnowledgeBase(Base, TimestampMixin):
     )
 
 
-class Document(Base, TimestampMixin):
+class Document(Base, TimestampMixin, PrivateMixin):
     """A single source document ingested into a knowledge base."""
 
     __tablename__ = "rag_documents"
@@ -71,7 +71,7 @@ class Document(Base, TimestampMixin):
     )
 
 
-class DocumentChunk(Base, TimestampMixin):
+class DocumentChunk(Base, TimestampMixin, PrivateMixin):
     """A chunked passage from a document with its embedding vector."""
 
     __tablename__ = "document_chunks"

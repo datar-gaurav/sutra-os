@@ -3,6 +3,8 @@
 import logging
 from langchain_core.tools import tool
 
+from app.core.execution_profile import refuses_private_agent
+from app.core.model_choice import switch_note
 from app.core.tracing import set_attrs, span
 
 logger = logging.getLogger(__name__)
@@ -60,6 +62,10 @@ def ask_agent(agent_name: str, message: str) -> str:
     
 from pydantic import BaseModel, Field
 
+_PRIVATE = ("Error: That agent keeps its data on this Mac, and this one may use a cloud model. "
+            "Ask the user to talk to it directly.")
+
+
 class AskAgentInput(BaseModel):
     agent_name: str = Field(description="The exact name of the target agent (e.g., 'James', 'CoderAgent').")
     message: str = Field(description="The task, question, or context to provide to the other agent.")
@@ -93,6 +99,9 @@ async def ask_agent_async(agent_name: str, message: str) -> str:
         v_agents = [agent_manager._running_agents[a].get("config", {}).get("name") for a in agent_manager.get_running_agents()]
         return f"Error: Agent '{agent_name}' is not running. Available running agents: {', '.join(filter(None, v_agents))}."
         
+    if refuses_private_agent(config):
+        return _PRIVATE
+
     # 2. Route the message to the target agent
     with span(
         "ask_agent.delegate",
@@ -107,7 +116,8 @@ async def ask_agent_async(agent_name: str, message: str) -> str:
             )
             output = response.get("output", "Error: The agent did not return a response.")
             set_attrs(s, response_len=len(output), ok=True)
-            return output
+            note = switch_note(response.get("model"))
+            return f"{output}\n\n{note}" if note else output
         except Exception as e:
             logger.error(f"Error during agent handoff to {agent_name}: {e}")
             set_attrs(s, ok=False, error=str(e)[:500])
@@ -163,6 +173,9 @@ async def discuss_with_agent_async(
             for a in agent_manager.get_running_agents()
         ]
         return f"Error: Agent '{agent_name}' is not running. Available: {', '.join(filter(None, available))}."
+
+    if refuses_private_agent(config):
+        return _PRIVATE
 
     transcript: list[str] = []
     # The target agent's conversation history for context continuity
@@ -255,16 +268,7 @@ async def control_agent_async(agent_name: str, action: str) -> str:
         agent_id = agent.id
         
         if action == "start":
-            config = {
-                "id": agent.id,
-                "name": agent.name,
-                "system_prompt": agent.system_prompt,
-                "llm_provider": agent.llm_provider,
-                "llm_model": agent.llm_model,
-                "temperature": agent.temperature,
-                "max_tokens": agent.max_tokens,
-                "enabled_tools": agent.enabled_tools or [],
-            }
+            config = agent_manager.config_of(agent)
             res = await agent_manager.start_agent(config)
             
             if res["status"] == "error":
