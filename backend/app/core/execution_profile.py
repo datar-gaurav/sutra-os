@@ -261,10 +261,12 @@ DEFAULT_PRIVATE_CAPABILITIES: dict[str, bool] = {
     "agent_delegation": False,
     "external_network": False,
     "desktop_control": False,   # shell, file writes, clipboard, notifications
+    "mac_apps": False,          # asking Powerdial's Mac app about steps in Mac apps (app/core/desktop.py)
 }
 CAPABILITIES = frozenset(DEFAULT_PRIVATE_CAPABILITIES)
 
 _TOOL_CAPABILITY: dict[str, str] = {
+    "desktop_dry_run": "mac_apps",
     **dict.fromkeys(["search_memory"], "memory_read"),
     **dict.fromkeys(["save_memory", "memory_update", "memory_forget", "memory_promote"], "memory_write"),
     **dict.fromkeys(

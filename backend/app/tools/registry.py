@@ -39,6 +39,7 @@ from app.tools.goal_tools import GOAL_TOOL_IDS, create_goal_tools
 from app.tools.telegram_tools import TELEGRAM_TOOL_IDS, create_telegram_tools
 from app.tools.forge_tools import FORGE_TOOL_IDS, create_forge_tools
 from app.tools.google_drive_tools import GOOGLE_DRIVE_TOOL_IDS, create_google_drive_tools
+from app.tools.desktop_tools import DESKTOP_TOOL_IDS, create_desktop_tools
 from app.tools.review_tools import REVIEW_TOOL_IDS, create_review_tools
 from app.tools.scheduling_tools import SCHEDULING_TOOL_IDS, create_scheduling_tools
 from app.tools.evolve_tools import EVOLVE_TOOL_IDS, create_evolve_tools
@@ -659,6 +660,13 @@ TOOL_CATALOG: list[dict] = [
     },
     # ── Repository reviews ────────────────────────────────────────────────────
     {
+        "id": "desktop_dry_run",
+        "name": "Ask the Mac (Dry Run)",
+        "description": "Ask Powerdial's Mac app what steps in TextEdit, Preview, Notes or Finder would be and need. Nothing is done.",
+        "category": "desktop",
+        "is_dangerous": False,
+    },
+    {
         "id": "start_review",
         "name": "Start Review",
         "description": "Run the tests of one commit in a sealed copy on the Mac. Needs REVIEW_ENABLED and the review worker.",
@@ -1065,6 +1073,9 @@ def get_tools_by_ids(tool_ids: list[str], agent_id: str | None = None) -> list[B
         for tid in tool_ids:
             if tid in WORKFLOW_TOOL_IDS and tid in wf_tools_map:
                 tools.append(wf_tools_map[tid])
+
+    if agent_id and any(tid in DESKTOP_TOOL_IDS for tid in tool_ids):
+        tools.extend(t for t in create_desktop_tools(agent_id) if t.name in tool_ids)
 
     if any(tid in REVIEW_TOOL_IDS for tid in tool_ids):
         tools.extend(t for t in create_review_tools() if t.name in tool_ids)
