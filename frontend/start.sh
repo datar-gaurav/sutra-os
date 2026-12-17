@@ -13,7 +13,8 @@ fi
 
 # ── Wait for backend API ─────────────────────────
 echo "⏳ Waiting for backend API..."
-BACKEND_URL="${NEXT_PUBLIC_API_URL:-http://localhost:8000}"
+# Inside Docker, localhost is this container, not the backend.
+BACKEND_URL="${BACKEND_HEALTH_URL:-${NEXT_PUBLIC_API_URL:-http://localhost:8000}}"
 MAX_RETRIES=30
 RETRY=0
 until curl -sf "${BACKEND_URL}/api/system/health" > /dev/null 2>&1; do
