@@ -76,6 +76,7 @@ class Model:
     heavy: bool = True
     light_paths: list[str] = field(default_factory=list)
     idle_minutes: float = 10
+    keep_seconds: float = 0  # after its last answer another large model waits this long, so a conversation isn't cut by a job
     start_seconds: float = 180
     memory_gb: float = 0
     env: dict[str, str] = field(default_factory=dict)
@@ -221,6 +222,12 @@ class Keeper:
                     if other.busy_heavy or other.starting:
                         if not self.changed.wait(max(0.0, until - time.monotonic())) and time.monotonic() >= until:
                             raise Refused(f"The local model {other.name} is still busy.", retry_after=30)
+                        continue
+                    left = other.last_used + other.keep_seconds - time.monotonic()
+                    if left > 0 and self._alive(other):
+                        if time.monotonic() >= until:
+                            raise Refused(f"The local model {other.name} was used a moment ago.", retry_after=30)
+                        self.changed.wait(min(left, max(0.0, until - time.monotonic())))
                         continue
                     self._stop(other)
                 if heavy:
