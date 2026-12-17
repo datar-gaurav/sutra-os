@@ -12,6 +12,7 @@ import {
     ChevronRight,
     Plus,
     Search,
+    Smartphone,
     Trash2,
     Settings,
     MoreVertical,
@@ -456,6 +457,15 @@ export default function ChatPage() {
             else next.add(agentId);
             return next;
         });
+    };
+
+    // Which conversations also appear in Powerdial; null while Sutra doesn't offer that.
+    const [linked, setLinked] = useState<string[] | null>(null);
+    useEffect(() => { chatApi.linked().then(setLinked); }, []);
+    const toggleLink = async (conversationId: string) => {
+        setConvMenuOpen(null);
+        await chatApi.link(conversationId, !linked?.includes(conversationId));
+        setLinked(await chatApi.linked());
     };
 
     const handleDeleteConversation = async (agentId: string, conversationId: string) => {
@@ -970,6 +980,15 @@ export default function ChatPage() {
                                                     </button>
                                                     {convMenuOpen === conv.id && (
                                                         <div className="absolute right-0 top-full mt-0.5 z-50 bg-white border border-stone-200 rounded-lg shadow-lg py-1 min-w-[120px]">
+                                                            {linked && (
+                                                                <button
+                                                                    onClick={() => toggleLink(conv.id)}
+                                                                    className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-stone-700 hover:bg-stone-50 transition-colors whitespace-nowrap"
+                                                                >
+                                                                    <Smartphone className="w-3.5 h-3.5" />
+                                                                    {linked.includes(conv.id) ? "Remove from Powerdial" : "Continue in Powerdial"}
+                                                                </button>
+                                                            )}
                                                             <button
                                                                 onClick={() => handleDeleteConversation(agent.id, conv.id)}
                                                                 className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 transition-colors"

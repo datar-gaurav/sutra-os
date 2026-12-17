@@ -649,6 +649,11 @@ export const chatApi = {
             method: "DELETE",
         }),
 
+    /** Conversations shown in Powerdial. Null while that is turned off (ACTIVITY_API_ENABLED). */
+    linked: () => apiFetch<string[]>("/api/activity/links").catch(() => null),
+    link: (conversationId: string, on: boolean) =>
+        apiFetch<void>(`/api/activity/links/${conversationId}`, { method: on ? "PUT" : "DELETE" }),
+
     dailyUsage: (agentId: string) =>
         apiFetch<AgentDailyUsage>(`/api/chat/usage/${agentId}`),
 
