@@ -287,6 +287,9 @@ async def main(seconds: float, rules: bool) -> None:
                 await db.commit()
             # Background work for a local model waits for a pause in the conversation.
             await asyncio.sleep(random.random() * (4 if kind == "private" else 2))
+            # Scheduled jobs of the private agent come first only when nobody talks to it.
+            while kind == "private" and (end - time.monotonic()) % 180 < 100 and time.monotonic() < end:
+                await asyncio.sleep(1)
 
     async def jobs():
         scheduler.start_scheduler()

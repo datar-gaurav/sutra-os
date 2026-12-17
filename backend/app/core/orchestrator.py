@@ -20,7 +20,7 @@ from app.core.execution_profile import (
     tools_limited,
     tracing_refusal,
 )
-from app.core.priority import priority_gate
+from app.core.priority import Turn, priority_gate
 from app.core.agent_manager import agent_manager
 from app.core.callbacks import UsageCallbackHandler
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
@@ -412,9 +412,9 @@ class Orchestrator:
             refusal = tracing_refusal()
             if refusal:
                 return {"output": refusal, "error": True}
-            with priority_gate.turn(), watchdog.turn(agent_id):
+            with priority_gate.turn(local=None) as place, watchdog.turn(agent_id):
                 return await self._route_message_impl(
-                    agent_id, message, chat_history, db, purpose_override_id=purpose_override_id, turn=turn,
+                    agent_id, message, chat_history, db, purpose_override_id=purpose_override_id, turn=turn, place=place,
                 )
 
     async def _route_message_impl(
@@ -425,6 +425,7 @@ class Orchestrator:
         db: AsyncSession | None = None,
         purpose_override_id: str | None = None,
         turn: TurnRun | None = None,
+        place: Turn | None = None,
     ) -> dict[str, Any]:
         info = agent_manager.get_info(agent_id)
         if not info:
@@ -490,6 +491,8 @@ class Orchestrator:
                 }
 
             used = describe((routed_provider, routed_model), wanted, excluded_models)
+            if place:
+                place.uses(used["local"])
             if note := switch_note(used):
                 logger.warning("Agent %s: %s", agent_id, note)
 
@@ -721,9 +724,9 @@ class Orchestrator:
             if refusal:
                 yield {"type": "error", "content": refusal}
                 return
-            with priority_gate.turn(), watchdog.turn(agent_id) as alive:
+            with priority_gate.turn(local=None) as place, watchdog.turn(agent_id) as alive:
                 async for chunk in self._traced_stream(
-                    agent_id, message, chat_history, db, purpose_override_id, turn,
+                    agent_id, message, chat_history, db, purpose_override_id, turn, place,
                 ):
                     alive()
                     yield chunk
@@ -736,6 +739,7 @@ class Orchestrator:
         db: AsyncSession | None,
         purpose_override_id: str | None,
         turn: TurnRun | None = None,
+        place: Turn | None = None,
     ):
         with span(
             "orchestrator.chat_turn",
@@ -746,7 +750,7 @@ class Orchestrator:
             log_text("user_message.txt", message)
             async for chunk in self._stream_message_impl(
                 agent_id, message, chat_history, db, root_span,
-                purpose_override_id=purpose_override_id, turn=turn,
+                purpose_override_id=purpose_override_id, turn=turn, place=place,
             ):
                 yield chunk
 
@@ -759,6 +763,7 @@ class Orchestrator:
         root_span: Any = None,
         purpose_override_id: str | None = None,
         turn: TurnRun | None = None,
+        place: Turn | None = None,
     ):
         """Inner streaming logic. Wrapped by ``stream_message`` for tracing."""
         info = agent_manager.get_info(agent_id)
@@ -824,6 +829,8 @@ class Orchestrator:
                 return
 
             used = describe((routed_provider, routed_model), wanted, excluded_models)
+            if place:
+                place.uses(used["local"])
             if note := switch_note(used):
                 logger.warning("Agent %s: %s", agent_id, note)
             yield used

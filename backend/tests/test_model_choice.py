@@ -208,3 +208,39 @@ def test_the_reason_is_ours_and_not_the_providers_text():
 
     assert [model_choice.why(Failed(s)) for s in (404, 401, 403, 429, 500, None, "invalid")] == [
         model_choice.GONE, model_choice.KEY, model_choice.KEY, model_choice.FULL, *[model_choice.FAILED] * 3]
+
+
+async def test_only_a_turn_on_a_local_model_holds_local_work_back(world, monkeypatch):
+    from app.core.priority import PriorityGate, background_scope
+
+    gate = PriorityGate()
+    monkeypatch.setattr(orch, "priority_gate", gate)
+    held = []
+    original = orch.switch_note
+    monkeypatch.setattr(orch, "switch_note", lambda e: held.append(gate.active) or original(e))
+
+    async def at_each_model():
+        held.clear()
+        async for e in orchestrator.stream_message("a", "q", turn=world["_run"]):
+            if e["type"] == "token":
+                held.append(gate.active)
+        assert gate.active == 0
+        return held[-1]
+
+    assert await at_each_model() == 0
+    world["fallback_provider"] = "local"  # moved from a hosted model to one here
+    assert await at_each_model() == 1
+    await orchestrator.route_message("a", "q", turn=world["_run"])
+    assert gate.active == 0 and gate.idle_seconds() < 5
+
+    with gate.turn(local=None) as turn:
+        turn.uses(True), turn.uses(True)
+        assert gate.active == 1
+        turn.uses(False), turn.uses(False)
+        assert gate.active == 0
+    turn.uses(True)  # over
+    assert gate.active == 0
+    with background_scope(), gate.turn(local=None) as turn:
+        turn.uses(True)
+        assert (gate.active, gate.background_runs) == (0, 1)
+    assert gate.background_runs == 0
