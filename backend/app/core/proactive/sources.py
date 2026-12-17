@@ -18,7 +18,7 @@ from app.core.redact import redact_text
 from app.models.approval_request import ApprovalRequest, ApprovalStatus
 from app.models.automation import FINISHED, AutomationRun
 from app.models.base import generate_uuid
-from app.models.proactive import Signal
+from app.models.proactive import Signal, SignalSource
 from app.models.review import Review
 
 RECENT = timedelta(days=3)  # older failures are no news
@@ -58,12 +58,21 @@ async def store(db: Any, user_id: str, source: str, found: dict[str, tuple[str, 
         Signal.key.not_in([key[:200] for key in found])).values(ended_at=func.now()))
 
 
+async def heard(db: Any, user_id: str, source: str, now: datetime, error: str | None = None) -> None:
+    """Notes that a source reported, or why it couldn't."""
+    new = insert(SignalSource).values(user_id=user_id, source=source, reports=int(not error), ok_at=None if error else now,
+                                      failed_at=now if error else None, error=error)
+    then = {"failed_at": now, "error": error} if error else {"reports": SignalSource.reports + 1, "ok_at": now, "error": None}
+    await db.execute(new.on_conflict_do_update(index_elements=["user_id", "source"], set_=then))
+
+
 async def from_git(db: Any, user_id: str, report: GitReport) -> None:
     await store(db, user_id, "git", {
         f"unpushed:{i.repo}": ("unpushed", {
             "repo": i.repo, "branches": i.branches, "commits": i.commits,
             "oldest_at": i.oldest_at.astimezone(timezone.utc).isoformat()}, None)
         for i in report.items})
+    await heard(db, user_id, "git", datetime.now(timezone.utc))
 
 
 async def from_sutra(db: Any, user_id: str, now: datetime) -> None:

@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core import automations, vault
-from app.core.proactive import metrics, shadow, sources
+from app.core.proactive import counts, metrics, shadow, sources
 from app.core.proactive.rules import BY_NAME
 from app.core.security import get_current_user
 from app.db.session import get_db
@@ -83,6 +83,19 @@ async def list_missed(user=Depends(get_current_user), db: AsyncSession = Depends
 @router.get("/report")
 async def report(user=Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     return await metrics.report(db, user.id)
+
+
+@router.get("/counts")
+async def weekly_counts(user=Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """What is counted for finding patterns later. There are no names in it, so none can be shown."""
+    return await counts.summary(db, user.id)
+
+
+@router.delete("/counts", status_code=204)
+async def delete_counts(user=Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Everything counted so far. Nothing from before now is counted again."""
+    await counts.delete_all(db, user.id, datetime.now(timezone.utc))
+    await db.commit()
 
 
 # ── For the program that looks at the repositories, with a key that opens nothing else ───────────────

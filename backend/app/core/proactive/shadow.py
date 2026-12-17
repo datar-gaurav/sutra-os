@@ -59,7 +59,14 @@ async def look(now: datetime | None = None) -> None:
         # One at a time, also across processes, so that the limits hold exactly.
         await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('proactive', 0))"))
         user_id = await automations.owner(db, None)
-        await sources.from_sutra(db, user_id, now)
+        error = None
+        try:
+            async with db.begin_nested():
+                await sources.from_sutra(db, user_id, now)
+        except Exception as e:  # the other sources go on, and the page says that this one doesn't
+            error = type(e).__name__[:60]
+            logger.warning("Signals from Sutra couldn't be read: %s", error)
+        await sources.heard(db, user_id, "sutra", now, error)
         await _close_and_open(db, user_id, now)
         for formula in FORMULAS:
             await _decide(db, user_id, formula, now)
@@ -144,9 +151,12 @@ async def _decide(db: Any, user_id: str, formula: str, now: datetime) -> None:
 
 
 async def forget(now: datetime | None = None) -> None:
-    """Daily: facts after 30 days, scores and answers without content after 180. Runs also when it is off."""
+    """Hourly: facts after 30 days, scores and answers without content after 180. Runs also when it is off."""
+    from app.core.proactive import counts
+
     now = now or datetime.now(timezone.utc)
     async with async_session_factory() as db:
+        await counts.forget(db, now)
         await db.execute(Signal.__table__.delete().where(or_(
             Signal.ended_at < now - KEEP_FACTS, Signal.updated_at < now - KEEP_FACTS)))
         await db.execute(update(Suggestion).where(Suggestion.closed_at < now - KEEP_FACTS).values(facts=None))

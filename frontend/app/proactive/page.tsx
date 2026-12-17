@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Lightbulb } from "lucide-react";
-import { proactiveApi, type ProactiveReport, type Suggestion, type SuggestionAnswer } from "@/lib/api";
+import { proactiveApi, type ProactiveReport, type Suggestion, type SuggestionAnswer, type WeeklyCounts } from "@/lib/api";
 
 const ANSWERS: [SuggestionAnswer, string][] = [
     ["useful_now", "Useful then"],
@@ -69,18 +69,98 @@ function Report({ r }: { r: ProactiveReport }) {
     );
 }
 
+const SOURCES: Record<string, string> = { sutra: "Sutra", git: "Git" };
+const PATTERNS: Record<string, string> = {
+    automation_failed: "Automation runs that failed", gate_refused: "Workflow approvals declined or run out",
+    action_refused: "Action approvals declined or run out", tests_broken: "Reviews with failing tests", started_again: "Tasks begun more than once",
+};
+const local = (day: string) => new Date(`${day}T12:00`).toLocaleDateString();
+
+function Sources({ r }: { r: ProactiveReport }) {
+    const says = (s: ProactiveReport["sources"][number]) => ({
+        ok: "working", never: "has never reported", failing: `can't be read (${s.error})`,
+        silent: `silent since ${s.ok_at && new Date(s.ok_at).toLocaleString()}`,
+    })[s.state];
+    return (
+        <section className="space-y-2">
+            <h2 className="font-semibold text-stone-900">Where it looks</h2>
+            <ul className="bg-white border border-stone-200 rounded-xl divide-y divide-stone-100">
+                {r.sources.map(s => (
+                    <li key={s.source} className="px-4 py-2 flex flex-wrap justify-between gap-2">
+                        <span>{SOURCES[s.source] ?? s.source}: <span className={s.state === "ok" ? "" : "text-red-700"}>{says(s)}</span></span>
+                        <span className="text-stone-500">{s.active_signals} signals now, {s.reports} reports so far</span>
+                    </li>
+                ))}
+            </ul>
+        </section>
+    );
+}
+
+function Activity({ r }: { r: ProactiveReport }) {
+    const days = r.activity.filter(d => d.looks || d.new || d.rated);
+    if (!days.length) return null;
+    return (
+        <section className="space-y-2">
+            <h2 className="font-semibold text-stone-900">Day by day</h2>
+            <div className="overflow-x-auto bg-white border border-stone-200 rounded-xl">
+                <table className="w-full text-left">
+                    <thead><tr className="border-b border-stone-200">{["Day", "Hours watched", "New", "Would tell (multiplied)", "Would tell (weighted)", "Rated"].map(h =>
+                        <th key={h} scope="col" className="px-4 py-2 font-medium">{h}</th>)}</tr></thead>
+                    <tbody>{days.map(d => (
+                        <tr key={d.day} className="border-b border-stone-100 last:border-0 tabular-nums">
+                            <th scope="row" className="px-4 py-2 font-normal text-stone-600">{local(d.day)}</th>
+                            {[(d.looks / 60).toFixed(1), d.new, d.product, d.weighted, d.rated].map((v, i) => <td key={i} className="px-4 py-2">{v}</td>)}
+                        </tr>))}</tbody>
+                </table>
+            </div>
+        </section>
+    );
+}
+
+function Counts({ c, onDelete }: { c: WeeklyCounts; onDelete: () => void }) {
+    const [sure, setSure] = useState(false);
+    if (!c.sources.length && !Object.keys(c.patterns).length) return null;
+    return (
+        <section className="space-y-2">
+            <h2 className="font-semibold text-stone-900">Counted for finding patterns later</h2>
+            <p className="text-stone-500">
+                Only how often something happened, out of how often it could have. No names or titles. Deleted after {c.kept_days} days.
+                {" "}{c.excluded_workspaces} confidential workspaces are left out.
+            </p>
+            <ul className="bg-white border border-stone-200 rounded-xl divide-y divide-stone-100">
+                {Object.entries(c.patterns).map(([pattern, weeks]) => (
+                    <li key={pattern} className="px-4 py-2">
+                        {PATTERNS[pattern] ?? pattern}
+                        {weeks.slice(-4).reverse().map(w => (
+                            <span key={w.week} className="block text-stone-500 tabular-nums">
+                                Week of {local(w.week)}: {w.occurrences} of {w.opportunities} ({percent(w.rate)})
+                            </span>))}
+                    </li>
+                ))}
+                {!Object.keys(c.patterns).length && <li className="px-4 py-2 text-stone-500">Nothing counted yet.</li>}
+            </ul>
+            <button type="button" onClick={() => (sure ? (setSure(false), onDelete()) : setSure(true))} onBlur={() => setSure(false)}
+                className="px-3 py-1.5 rounded-lg border border-stone-300 hover:bg-stone-50">
+                {sure ? "Delete all counts now?" : "Delete these counts"}
+            </button>
+        </section>
+    );
+}
+
 export default function ProactivePage() {
     const [items, setItems] = useState<Suggestion[] | null>(null);
     const [report, setReport] = useState<ProactiveReport | null>(null);
+    const [counts, setCounts] = useState<WeeklyCounts | null>(null);
     const [note, setNote] = useState("");
     const [said, setSaid] = useState("");
     const [problem, setProblem] = useState("");
 
     const load = useCallback(async () => {
         try {
-            const [suggestions, figures] = await Promise.all([proactiveApi.suggestions(), proactiveApi.report()]);
+            const [suggestions, figures, weekly] = await Promise.all([proactiveApi.suggestions(), proactiveApi.report(), proactiveApi.counts()]);
             setItems(suggestions);
             setReport(figures);
+            setCounts(weekly);
             setProblem("");
         } catch (e) { setProblem(message(e)); }
     }, []);
@@ -95,6 +175,13 @@ export default function ProactivePage() {
             const rated = await proactiveApi.answer(s.id, s.answer === answer ? null : answer);
             setItems(old => old?.map(i => (i.id === s.id ? rated : i)) ?? null); // stays in place, so nothing jumps
             setReport(await proactiveApi.report());
+        } catch (e) { setProblem(message(e)); }
+    }
+
+    async function deleteCounts() {
+        try {
+            await proactiveApi.deleteCounts();
+            setCounts(await proactiveApi.counts());
         } catch (e) { setProblem(message(e)); }
     }
 
@@ -154,7 +241,8 @@ export default function ProactivePage() {
                             <p role="status" className="text-stone-500">{said}</p>
                         </form>
                     )}
-                    {report && <Report r={report} />}
+                    {report && <><Sources r={report} /><Report r={report} /><Activity r={report} /></>}
+                    {counts && <Counts c={counts} onDelete={deleteCounts} />}
                 </div>
             </div>
         </div>

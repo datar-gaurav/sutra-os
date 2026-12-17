@@ -70,3 +70,42 @@ class ShadowDay(Base):
 
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     looks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class SignalSource(Base):
+    """When a source last reported, so that a silent one isn't taken for a quiet one."""
+
+    __tablename__ = "signal_sources"
+
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    source: Mapped[str] = mapped_column(String(20), primary_key=True)
+    reports: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(60), nullable=True)  # only its kind
+
+
+class WeeklyCount(Base):
+    """How often something happened in a week, and how often it could have. No names (app/core/proactive/counts.py)."""
+
+    __tablename__ = "weekly_counts"
+
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    week: Mapped[date] = mapped_column(Date, primary_key=True)  # its Monday
+    pattern: Mapped[str] = mapped_column(String(30), primary_key=True)
+    workspace: Mapped[str] = mapped_column(String(32), primary_key=True)  # keyed hashes
+    subject: Mapped[str] = mapped_column(String(32), primary_key=True)
+    slot: Mapped[int] = mapped_column(Integer, primary_key=True)  # the local hour, or -1
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    occurrences: Mapped[int] = mapped_column(Integer, nullable=False)
+    opportunities: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class CountKey(Base):
+    """The random key of the hashes in weekly_counts, encrypted."""
+
+    __tablename__ = "count_keys"
+
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    key: Mapped[str] = mapped_column(Text, nullable=False)
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # when counts were last deleted

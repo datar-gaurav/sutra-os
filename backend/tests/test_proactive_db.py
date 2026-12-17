@@ -38,7 +38,7 @@ KEY = "g" * 40
 @pytest.fixture
 async def pro(paths, monkeypatch):  # noqa: F811
     async with paths.db() as db:
-        await db.execute(text("TRUNCATE signals, suggestions, missed_opportunities, shadow_days, reviews, automation_runs CASCADE"))
+        await db.execute(text("TRUNCATE signals, signal_sources, suggestions, missed_opportunities, shadow_days, reviews, automation_runs CASCADE"))
         await db.commit()
     monkeypatch.setattr(settings, "proactive_mode", "shadow")
     yield paths
@@ -279,7 +279,7 @@ def test_nothing_in_it_can_reach_a_model_a_channel_or_the_network():
     import ast
     from pathlib import Path
     allowed = {"app.config", "app.core", "app.core.redact", "app.db.session"}
-    names = {"app.core": {"automations", "reviews"}}
+    names = {"app.core": {"automations", "reviews", "vault"}}
     for file in Path(shadow.__file__).parent.glob("*.py"):
         for node in ast.walk(ast.parse(file.read_text())):
             modules = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names] if isinstance(node, ast.Import) else []
@@ -405,8 +405,8 @@ def test_the_figures_of_a_formula():
     assert metrics.of_formula("weighted", [])["usefulness"] is None
 
 
-@pytest.mark.parametrize("days,good,bad,met", [(14, 7, 3, True), (13, 7, 3, False), (14, 69, 31, False), (14, 6, 0, False)])
-async def test_the_goal_needs_two_weeks_ten_ratings_and_seventy_percent(web, days, good, bad, met):
+@pytest.mark.parametrize("days,good,bad,met", [(14, 14, 6, True), (13, 14, 6, False), (14, 69, 31, False), (14, 19, 0, False)])
+async def test_the_goal_needs_two_weeks_twenty_ratings_and_seventy_percent(web, days, good, bad, met):
     async with web.db() as db:
         db.add_all(ShadowDay(day=(NOON - timedelta(days=d)).date(), looks=1) for d in range(days))
         db.add_all(Suggestion(user_id=rs.USER, rule="keeps_failing", subject=f"s{i}", parts={}, product=.5, weighted=.8, product_at=NOON,
@@ -426,6 +426,40 @@ async def test_facts_are_forgotten_after_a_month_and_figures_after_half_a_year(w
     assert (await rows(web, Suggestion))[0].facts is None and await rows(web, Signal) == []
     await shadow.forget(NOON + timedelta(days=190))
     assert await rows(web, Suggestion) == []
+
+
+async def test_a_silent_source_is_told_from_a_quiet_one(web, monkeypatch):
+    state = lambda r: {s["source"]: s["state"] for s in r["sources"]}  # noqa: E731
+    now = datetime.now(timezone.utc)
+
+    async def report(at=now):
+        async with web.db() as db:
+            return await metrics.report(db, rs.USER, at)
+
+    assert state(await report()) == {"sutra": "never", "git": "never"}
+    await shadow.look(now)
+    assert (await web.send("POST", "/signals/git", key=KEY, version=1, items=[unpushed()])).status_code == 204
+    found = await report()
+    assert state(found) == {"sutra": "ok", "git": "ok"} and found["sources"][1]["active_signals"] == 1
+    assert state(await report(now + timedelta(minutes=20))) == {"sutra": "silent", "git": "ok"}
+    assert state(await report(now + timedelta(minutes=40))) == {"sutra": "silent", "git": "silent"}
+
+    async def broken(db, *_):
+        await db.execute(text("SELECT secret_name FROM no_such_table"))
+    monkeypatch.setattr(sources, "from_sutra", broken)
+    await shadow.look(now + timedelta(minutes=1))
+    found = await report(now + timedelta(minutes=1))
+    assert state(found) == {"sutra": "failing", "git": "ok"} and found["sources"][0]["error"] == "ProgrammingError"
+    assert any(s.subject.startswith("git:") for s in await rows(web, Suggestion)), "the other source goes on"
+
+
+async def test_activity_shows_each_local_day(web):
+    await failed(web)
+    await minutes(NOON, 3)
+    async with web.db() as db:
+        days = (await metrics.report(db, rs.USER, NOON + timedelta(days=1)))["activity"]
+    assert len(days) == 14 and days[0]["looks"] == 0
+    assert days[1] == {"day": NOON.date(), "looks": 3, "new": 1, "rated": 0, "product": 1, "weighted": 1}
 
 
 def test_every_rule_has_a_sentence_and_a_name():

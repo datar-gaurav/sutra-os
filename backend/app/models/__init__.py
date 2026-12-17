@@ -37,7 +37,7 @@ from .background_job import BackgroundJob
 from .action_approval import ActionApproval, ApprovalDevice
 from .automation import AutomationRun
 from .conversation_link import ConversationLink
-from .proactive import MissedOpportunity, ShadowDay, Signal, Suggestion
+from .proactive import CountKey, MissedOpportunity, ShadowDay, Signal, SignalSource, Suggestion, WeeklyCount
 from .review import Review
 from .authorization import GateCount, ServicePermission
 from .agent_run import AgentRun, RunCheckpoint, RunCheckpointWrite, RunEffect, RunEvent
