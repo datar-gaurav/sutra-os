@@ -279,3 +279,43 @@ async def test_this_mac_or_the_cloud_in_one_step(monkeypatch):
     with pytest.raises(HTTPException) as refused:
         await put(typed_where="local")
     assert refused.value.status_code == 404
+
+
+async def test_a_local_model_is_loaded_while_somebody_speaks_and_no_other(monkeypatch):
+    import httpx
+
+    from app.core import local_models
+
+    urls = {"kept": "http://host.docker.internal:8090/qwen/v1", "cloud": "https://api.example.com/qwen/v1"}
+    monkeypatch.setattr(local_models.llm_registry, "base_url", urls.get)
+    monkeypatch.setattr(local_models.llm_registry, "_get_api_key", lambda p: "k")
+    state, asked = ["stopped"], []
+
+    def answer(request):
+        asked.append((request.method, str(request.url), request.headers.get("Authorization"), request.content))
+        return httpx.Response(202 if request.method == "POST" else 200, json={"models": {"qwen": {"state": state[0]}}})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(local_models.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer)))
+    assert await local_models.start_early("kept")
+    assert asked[-1] == ("POST", "http://host.docker.internal:8090/qwen/prewarm", "Bearer k", b"")
+    state[0] = "ready"
+    assert not await local_models.start_early("kept") and not await local_models.start_early("cloud")
+    assert [a[0] for a in asked] == ["GET", "POST", "GET"]
+
+    started = []
+
+    async def agent(db, agent_id):
+        return {"mine": {"private": True, "provider": "kept"}, "cloud": {"private": False, "provider": "cloud"}}.get(agent_id)
+
+    async def start(provider):
+        started.append(provider)
+        return True
+
+    from app.api.routes import assistant
+
+    monkeypatch.setattr(assistant, "_about", agent)
+    monkeypatch.setattr(assistant.local_models, "start_early", start)
+    assert [await assistant.soon(assistant.Soon(agent_id=i), db=None) for i in ("mine", "cloud", "gone")] == [
+        {"starting": True}, {"starting": False}, {"starting": False}]
+    assert started == ["kept"]

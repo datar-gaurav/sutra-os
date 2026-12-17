@@ -28,3 +28,19 @@ async def must_start(provider: str) -> bool:
         return told["models"][name]["state"] in ("stopped", "starting")
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return False
+
+
+async def start_early(provider: str) -> bool:
+    """Ask the keeper to load the model now, because a question is about to come. Holds nothing about it."""
+    url = llm_registry.base_url(provider)
+    parts = urlsplit(url or "")
+    if not await must_start(provider):
+        return False
+    name, key = parts.path.strip("/").split("/")[0], llm_registry._get_api_key(provider)
+    try:
+        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
+            answer = await client.post(f"{parts.scheme}://{parts.netloc}/{name}/prewarm",
+                                       headers={"Authorization": f"Bearer {key}"} if key else {})
+        return answer.status_code == 202
+    except httpx.HTTPError:
+        return False

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import local_models
 from app.core.agent_manager import agent_manager
 from app.core.execution_profile import agent_is_private
 from app.core.model_choice import first_choice
@@ -68,6 +69,17 @@ async def _defaults(db: AsyncSession) -> dict:
 @router.get("/defaults")
 async def get_defaults(db: AsyncSession = Depends(get_db)):
     return await _defaults(db)
+
+
+class Soon(BaseModel):
+    agent_id: str | None = None
+
+
+@router.post("/soon")
+async def soon(payload: Soon, db: AsyncSession = Depends(get_db)):
+    """Somebody begins to speak. If the voice agent's model is on this Mac and not loaded, load it meanwhile."""
+    agent = await _about(db, payload.agent_id or sys_settings.get("default_voice_agent"))
+    return {"starting": bool(agent and agent["private"]) and await local_models.start_early(agent["provider"])}
 
 
 @router.put("/defaults")
