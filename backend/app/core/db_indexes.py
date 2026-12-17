@@ -47,7 +47,8 @@ async def ensure_indexes(db: AsyncSession) -> int:
     created = 0
     for idx_sql in INDEXES:
         try:
-            await db.execute(text(idx_sql))
+            async with db.begin_nested():  # or one missing table would stop all that follow
+                await db.execute(text(idx_sql))
             created += 1
         except Exception as e:
             # Some tables may not exist yet — that's fine
