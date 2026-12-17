@@ -13,9 +13,8 @@ import {
 import { authStorage } from "@/lib/auth";
 import { authApi, approvalsApi, alertsApi } from "@/lib/api";
 import { wsClient } from "@/lib/ws";
-import { DM_Sans } from "next/font/google";
+import { dmSans } from "@/lib/fonts";
 
-const dmSans = DM_Sans({ subsets: ["latin"], weight: ["700", "900"] });
 
 // ─── Nav structure ────────────────────────────────────────────────────────────
 

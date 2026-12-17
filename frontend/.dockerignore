@@ -1,0 +1,8 @@
+# The image must not contain this installation's keys, nor the Mac's libraries and build output.
+.env
+.env.*
+!.env.example
+node_modules
+.next
+*.tsbuildinfo
+**/.DS_Store
