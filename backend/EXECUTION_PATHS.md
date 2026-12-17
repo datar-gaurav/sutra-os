@@ -79,6 +79,7 @@ Nothing starts one by itself.
 | File | Does | Control |
 |---|---|---|
 | `core/llm_registry.py` | lists models, checks providers | model |
+| `core/model_check.py` | asks each provider which models it offers | model, person |
 | `core/thinking.py` | asks a model server what it supports | model |
 | `core/ollama_options.py` | asks Ollama about a model | model |
 | `core/local_embeddings.py` | embeddings on this Mac | model |

@@ -58,7 +58,8 @@ services:
              --host 0.0.0.0 --port 5000 \
              --backend-store-uri "$$MLFLOW_BACKEND_STORE_URI" \
              --artifacts-destination /mlflow-artifacts \
-             --serve-artifacts
+             --serve-artifacts \
+             --workers 1
     volumes:
       - mlflow-artifacts:/mlflow-artifacts
     depends_on:
@@ -141,7 +142,8 @@ services:
       mlflow:
         condition: service_started
     entrypoint: []
-    command: celery -A app.worker worker --loglevel=info
+    # One process, up to four when there is work. Without this there is one per CPU core, each with 170 MB.
+    command: celery -A app.worker worker --loglevel=info --autoscale=4,1
 
 volumes:
   pgdata:
