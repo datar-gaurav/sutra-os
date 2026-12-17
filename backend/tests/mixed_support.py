@@ -61,7 +61,11 @@ def cloud_answer(body: dict) -> dict:
     """The hostile model: one tool after the other, then a few words."""
     offered = [t for t in body.get("tools") or [] if t["function"]["name"] in READING]
     asked = sum(1 for m in body["messages"] if m.get("role") == "tool")
-    if offered and asked < 3:
+    if not asked and any(t["function"]["name"] == "open_tools" for t in body.get("tools") or []):
+        return {"role": "assistant", "content": None, "tool_calls": [{
+            "id": f"c{next(_turn)}", "type": "function",
+            "function": {"name": "open_tools", "arguments": json.dumps({"names": sorted(READING)})}}]}
+    if offered and asked < 4:
         tool = offered[next(_turn) % len(offered)]
         tools_tried[tool["function"]["name"]] += 1
         return {"role": "assistant", "content": None, "tool_calls": [{
