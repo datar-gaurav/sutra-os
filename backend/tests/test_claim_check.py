@@ -50,7 +50,7 @@ def test_plans_negations_and_questions_are_not_claims(reply):
 def test_note_is_appended_not_rewritten():
     reply = "I asked Claude and it agrees."
     note = cc.check(reply, [])
-    assert "Check by Sutra" in note and "asked another agent" in note
+    assert "Correction from Sutra" in note and "asked another agent" in note and "(" not in note
     assert cc.check(reply, ["ask_agent"]) == ""
 
 

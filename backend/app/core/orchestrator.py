@@ -33,7 +33,7 @@ from app.core import evaluation, turn_budget
 from app.core.model_choice import alternatives, describe, first_choice, may_switch, switch_note, why
 from app.core.model_errors import is_retriable, is_too_large
 from app.core.retry import RetryConfig, retry_with_backoff
-from app.core import claim_check
+from app.core import claim_check, reasoning_leak
 from app.core.turn_run import (
     EmptyCompletionError,
     TurnRun,
@@ -568,7 +568,7 @@ class Orchestrator:
                 result = await breaker.call(retry_with_backoff, _invoke, _get_llm_retry())
 
                 output_messages = result.get("messages", [])
-                ai_content = reply_text(output_messages, len(messages))
+                ai_content = reasoning_leak.strip(reply_text(output_messages, len(messages)))
                 no_text = not ai_content
                 if no_text:
                     ai_content, failed = no_reply(tool_names(output_messages, len(messages)))
@@ -872,6 +872,7 @@ class Orchestrator:
 
             start_ms = time.monotonic()
             full_output = ""
+            leak = reasoning_leak.LeakFilter()  # a reply that opens with the model's reasoning is cleaned
             # Track last complete AI message per LLM call as a fallback
             _last_ai_text: str = ""
             await _release_connection(db)
@@ -886,7 +887,8 @@ class Orchestrator:
                         content = _extract_text(event["data"]["chunk"].content)
                         if content:
                             full_output += content
-                            yield {"type": "token", "content": content}
+                            if shown := leak.feed(content):
+                                yield {"type": "token", "content": shown}
                     elif kind == "on_chat_model_end":
                         # Capture the complete assembled message as a fallback in case
                         # streaming chunks produced empty text (e.g. thinking-model blocks)
@@ -917,6 +919,10 @@ class Orchestrator:
                             "output": str(event.get("data", {}).get("output", "")),
                         }
 
+                if tail := leak.finish():
+                    yield {"type": "token", "content": tail}
+                if leak.removed:
+                    full_output = tail
                 # If streaming produced nothing but the final LLM call had text, emit it now
                 if not full_output and _last_ai_text:
                     full_output = _last_ai_text

@@ -185,15 +185,16 @@ def unbacked_claims(reply: str, tools_run: list, asked: str = "") -> list[str]:
 
 
 def note_for(found: list[tuple[str, str]]) -> str:
+    """Plain words, no brackets or markup: this is also read aloud."""
     parts = []
     for what, why in found:
         if why == "none ran":
-            parts.append(f"says it {what}, but no matching tool ran in this turn")
+            parts.append(f"said it {what}, but no matching action ran")
         elif why == "failed":
-            parts.append(f"says it {what}, but the tool for that failed or was not allowed to run")
+            parts.append(f"said it {what}, but that action failed or was not allowed to run")
         else:
-            parts.append(f"says it {what}, but the call that ran wasn't aimed at \"{why.split(':', 1)[1]}\"")
-    return "\n\n(Check by Sutra: this reply " + "; and ".join(parts) + ". Treat that as not done. Ask again if you need it.)"
+            parts.append(f"said it {what}, but the action that ran was not for \"{why.split(':', 1)[1]}\"")
+    return "\n\nCorrection from Sutra: that reply " + ", and it ".join(parts) + ". So it was not done. Ask again if you need it."
 
 
 def check(reply: str, tools_run: list, asked: str = "") -> str:
