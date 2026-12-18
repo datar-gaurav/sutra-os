@@ -147,7 +147,9 @@ async def test_tools_that_act_are_recorded_not_run(env):
             assert (await call(name)).content == evaluation.DONE
         assert await call("list_tasks") == "really done"
         assert await call("search_memory") == "really done"
-    assert ran == ["list_tasks", "search_memory"]
+        assert await call("scrape_webpage") == "really done"  # reading a page changes nothing here
+        assert (await call("browser_click")).content == evaluation.DONE
+    assert ran == ["list_tasks", "search_memory", "scrape_webpage"]
     assert not evaluation.holds("send_email")  # outside a test nothing is held
 
 

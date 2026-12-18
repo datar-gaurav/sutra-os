@@ -77,9 +77,14 @@ def held() -> list[dict[str, Any]]:
     return list(_held.get() or [])
 
 
+# Reads a web page and changes nothing in Sutra: a test may measure web lookups. Not in the read-only list,
+# which also decides what voice turns may call.
+WEB_READS = frozenset({"scrape_webpage"})
+
+
 def holds(tool: str) -> bool:
     """True if this tool call must not run: it would act outside the test."""
-    if _scope.get() is None or tool in CONTAINED:
+    if _scope.get() is None or tool in CONTAINED or tool in WEB_READS:
         return False
     from app.core.read_only_tools import is_read_only
 
