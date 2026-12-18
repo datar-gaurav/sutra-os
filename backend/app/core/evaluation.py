@@ -230,6 +230,25 @@ async def make_agent(db, name: str, provider: str, model: str, like: str | None 
     return agent.id
 
 
+EVAL_PROVIDER = "-eval"
+
+
+async def copy_provider(db, name: str, tools: bool = True, context: int | None = None) -> str:
+    """The endpoint NAME again, as NAME-eval, with tool calls on: a test may try what production has off,
+    without changing it. Register it with PUT /api/llms/{id}; teardown removes the row."""
+    from app.models.llm_provider import LLMProvider
+
+    source = (await db.execute(select(LLMProvider).where(LLMProvider.name == name))).scalar_one()
+    copy = (await db.execute(select(LLMProvider).where(LLMProvider.name == name + EVAL_PROVIDER))).scalar_one_or_none()
+    if copy is None:
+        copy = LLMProvider(name=name + EVAL_PROVIDER, provider_type=source.provider_type)
+        db.add(copy)
+    copy.base_url, copy.api_key_encrypted, copy.is_enabled, copy.is_default = source.base_url, source.api_key_encrypted, True, False
+    copy.supports_tool_calling, copy.context_window = tools, context or source.context_window
+    await db.flush()
+    return copy.id
+
+
 async def teardown(db) -> dict[str, int]:
     from app.models.agent import Agent
     from app.models.api_key import ApiKey
@@ -247,6 +266,9 @@ async def teardown(db) -> dict[str, int]:
     gone["purposes"] = (await db.execute(delete(LLMPurpose).where(LLMPurpose.id.in_(purposes)))).rowcount
     user = await _user(db)
     gone["keys"] = (await db.execute(delete(ApiKey).where(ApiKey.user_id == user.id))).rowcount
+    from app.models.llm_provider import LLMProvider
+
+    gone["providers"] = (await db.execute(delete(LLMProvider).where(LLMProvider.name.like("%" + EVAL_PROVIDER)))).rowcount
     forget_ids()
     return gone
 
@@ -261,12 +283,14 @@ async def _main(argv: list[str]) -> None:
         elif what == "agent" and len(argv) >= 4:
             like = argv[argv.index("--like") + 1] if "--like" in argv else None
             print(await make_agent(db, argv[1], argv[2], argv[3], like))
+        elif what == "provider" and len(argv) >= 2:
+            print(await copy_provider(db, argv[1], context=int(argv[2]) if len(argv) > 2 else None))
         elif what == "sweep":
             print(await sweep(db))
         elif what == "teardown":
             print(await teardown(db))
         else:
-            raise SystemExit(__doc__ + "\nUsage: key | agent NAME PROVIDER MODEL [--like AGENT] | sweep | teardown")
+            raise SystemExit(__doc__ + "\nUsage: key | agent NAME PROVIDER MODEL [--like AGENT] | provider NAME [CONTEXT] | sweep | teardown")
         await db.commit()
 
 
