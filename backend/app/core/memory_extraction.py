@@ -239,7 +239,9 @@ async def extract_memories(jobs: list[BackgroundJob], db: AsyncSession) -> None:
         prompt = (
             f"Extract 0–{limit} important facts, preferences, or decisions from this conversation "
             "worth remembering for future conversations. Write each as a standalone statement, "
-            "and don't repeat one.\n\n"
+            "and don't repeat one. A request for this one answer (to translate, to shorten, a tone "
+            "or a format for one text) is not a lasting preference, and general knowledge that "
+            "only answers the question isn't about the user: leave both out.\n\n"
             f"{turns}\n\n"
             "Output ONLY a JSON array of strings. If nothing important, return [].\n"
             'Example: ["User prefers concise answers", "Project deadline is April 2025"]'

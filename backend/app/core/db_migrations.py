@@ -471,6 +471,10 @@ MIGRATIONS: list[tuple[str, str]] = [
         "automation_runs.settled_at",
         "ALTER TABLE automation_runs ADD COLUMN IF NOT EXISTS settled_at TIMESTAMP WITH TIME ZONE",
     ),
+    (
+        "model_rate_limits.max_output_tokens",
+        "ALTER TABLE model_rate_limits ADD COLUMN IF NOT EXISTS max_output_tokens INTEGER",
+    ),
 ]
 
 

@@ -179,6 +179,10 @@ class LLMRegistry:
         from app.core.thinking import control_for
 
         require_local_model(provider, model)
+        from app.core.usage_tracker import max_output_tokens
+
+        if cap := max_output_tokens(provider, model):
+            max_tokens = min(max_tokens, cap)
 
         if ptype == "ollama":
             from app.core.ollama_options import model_options

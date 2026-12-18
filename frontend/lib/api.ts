@@ -77,6 +77,7 @@ export interface ModelRateLimit {
     requests_per_day: number | null;
     tokens_per_minute: number | null;
     tokens_per_day: number | null;
+    max_output_tokens: number | null;
     refresh_interval_hours: number;
     created_at: string;
     updated_at: string;

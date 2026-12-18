@@ -15,7 +15,7 @@ def ask_agent(agent_name: str, message: str) -> str:
     """Ask another running agent a question or delegate a task to them.
     
     Args:
-        agent_name: The name of the agent to send the message to (e.g., "James", "CoderAgent").
+        agent_name: The name of the agent to send the message to (call ask_agent with agent_name "?" for the list).
         message: The task, question, or context to provide to the other agent.
     
     Returns:
@@ -65,18 +65,37 @@ from pydantic import BaseModel, Field
 
 _PRIVATE = ("Error: That agent keeps its data on this Mac, and this one may use a cloud model. "
             "Ask the user to talk to it directly.")
+LIST = "?"
+
+
+def running_agents() -> str:
+    """The agents that can be asked now, one a line, with what each is for. Only these exist."""
+    from app.core.agent_manager import agent_manager
+
+    lines = []
+    for aid in agent_manager.get_running_agents():
+        config = agent_manager._running_agents.get(aid, {}).get("config", {})
+        if name := config.get("name"):
+            about = " ".join(str(config.get("description") or "").split())[:160]
+            lines.append(f"- {name}: {about}" if about else f"- {name}")
+    if not lines:
+        return "No other agent is running now."
+    return "Agents running now (no others exist; name only these):\n" + "\n".join(sorted(lines, key=str.lower))
 
 
 class AskAgentInput(BaseModel):
-    agent_name: str = Field(description="The exact name of the target agent (e.g., 'James', 'CoderAgent').")
+    agent_name: str = Field(description="The exact name of the target agent (call ask_agent with agent_name '?' for the list).")
     message: str = Field(description="The task, question, or context to provide to the other agent.")
 
 @tool("ask_agent", args_schema=AskAgentInput)
 async def ask_agent_async(agent_name: str, message: str) -> str:
     """Ask another running agent a question or delegate a task to them.
-    
+
+    To learn which agents exist and what each is for, call it with agent_name "?" first.
+    Never name or suggest an agent that wasn't in that list.
+
     Args:
-        agent_name: The exact name of the target agent (e.g., "James", "CoderAgent").
+        agent_name: The exact name of the target agent (call ask_agent with agent_name "?" for the list).
         message: The task, question, or context to provide to the other agent.
     
     Returns:
@@ -85,6 +104,8 @@ async def ask_agent_async(agent_name: str, message: str) -> str:
     from app.core.agent_manager import agent_manager
     from app.core.orchestrator import orchestrator
     
+    if agent_name.strip() == LIST:
+        return running_agents()
     logger.info(f"Agent requested to ask '{agent_name}': {message[:50]}...")
     
     # 1. Find the target agent by name
@@ -97,8 +118,7 @@ async def ask_agent_async(agent_name: str, message: str) -> str:
             break
             
     if not agent_id:
-        v_agents = [agent_manager._running_agents[a].get("config", {}).get("name") for a in agent_manager.get_running_agents()]
-        return f"Error: Agent '{agent_name}' is not running. Available running agents: {', '.join(filter(None, v_agents))}."
+        return f"Error: Agent '{agent_name}' is not running. " + running_agents()
         
     if refuses_private_agent(config):
         return _PRIVATE
@@ -171,11 +191,7 @@ async def discuss_with_agent_async(
             break
 
     if not target_id:
-        available = [
-            agent_manager._running_agents[a].get("config", {}).get("name")
-            for a in agent_manager.get_running_agents()
-        ]
-        return f"Error: Agent '{agent_name}' is not running. Available: {', '.join(filter(None, available))}."
+        return f"Error: Agent '{agent_name}' is not running. " + running_agents()
 
     if refuses_private_agent(config):
         return _PRIVATE
@@ -246,7 +262,7 @@ async def control_agent_async(agent_name: str, action: str) -> str:
     """Start or stop an agent by its name.
     
     Args:
-        agent_name: The exact name of the target agent (e.g., "James", "CoderAgent").
+        agent_name: The exact name of the agent, as Sutra shows it.
         action: The action to perform, either "start" or "stop".
         
     Returns:

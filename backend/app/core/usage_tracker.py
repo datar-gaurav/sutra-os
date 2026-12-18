@@ -50,6 +50,7 @@ async def refresh_rate_limit_cache(db) -> None:
             "rpd": limit.requests_per_day,
             "tpm": limit.tokens_per_minute,
             "tpd": limit.tokens_per_day,
+            "max_output": limit.max_output_tokens,
             "refresh_interval_hours": limit.refresh_interval_hours,
         }
     _cache_expires_at = time.monotonic() + _CACHE_TTL_SECONDS
@@ -72,6 +73,11 @@ def _get_limits(provider: str, model: str) -> dict | None:
 def tokens_per_minute(provider: str, model: str) -> int | None:
     """The limit for one minute, if one is known. No single request can be larger."""
     return (_get_limits(provider, model) or {}).get("tpm")
+
+
+def max_output_tokens(provider: str, model: str) -> int | None:
+    """The most output tokens one request may ask for, if a limit is entered."""
+    return (_get_limits(provider, model) or {}).get("max_output")
 
 
 async def check_capacity(

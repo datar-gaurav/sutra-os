@@ -31,8 +31,13 @@ def may_switch() -> bool:
 
 
 async def first_choice(info: dict[str, Any], purpose_id: str | None, db: AsyncSession | None) -> Model:
-    """The model this turn is meant to use."""
-    if purpose_id and db is not None:
+    """The model this turn is meant to use. Without a session, as when another agent asks, one is opened."""
+    if purpose_id and db is None:
+        from app.db.session import async_session_factory
+
+        async with async_session_factory() as own:
+            return await first_choice(info, purpose_id, own)
+    if purpose_id:
         from app.models.llm_purpose import LLMPurpose
 
         purpose = await db.get(LLMPurpose, purpose_id)

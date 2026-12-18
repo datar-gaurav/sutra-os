@@ -116,6 +116,7 @@ class ModelRateLimitCreate(BaseModel):
     requests_per_day: int | None = None
     tokens_per_minute: int | None = None
     tokens_per_day: int | None = None
+    max_output_tokens: int | None = Field(None, ge=1)
     refresh_interval_hours: int = 24
 
 class ModelRateLimitUpdate(BaseModel):
@@ -124,6 +125,7 @@ class ModelRateLimitUpdate(BaseModel):
     requests_per_day: int | None = None
     tokens_per_minute: int | None = None
     tokens_per_day: int | None = None
+    max_output_tokens: int | None = Field(None, ge=1)
     refresh_interval_hours: int | None = None
 
 class ModelRateLimitResponse(BaseModel):
@@ -135,6 +137,7 @@ class ModelRateLimitResponse(BaseModel):
     requests_per_day: int | None
     tokens_per_minute: int | None
     tokens_per_day: int | None
+    max_output_tokens: int | None = None
     refresh_interval_hours: int
     created_at: datetime
     updated_at: datetime

@@ -118,6 +118,7 @@ class AgentManager:
         return {
             "id": agent.id,
             "name": agent.name,
+            "description": agent.description,
             "system_prompt": agent.system_prompt,
             "purpose_id": agent.purpose_id,
             "llm_provider": agent.llm_provider,
