@@ -136,3 +136,27 @@ async def voice_health():
     for name in voice_registry.list_tts_providers():
         out["tts"][name] = await voice_registry.health_check(name, "tts")
     return out
+
+
+class IntentRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=400)
+    llm: bool = True  # False: embedding tier only (used to measure the tiers apart)
+
+
+@router.post("/intent")
+async def route_intent(req: IntentRequest):
+    """Which read-only task answer, if any, a spoken question asks for (VOICE_INTENT_MODE off | shadow | on).
+
+    The answer names an intent and how it was decided. It never carries the text back, and it can only name a
+    read-only answer; the client keeps its own exact matcher first and decides what to do with it.
+    """
+    from app.core.voice_intent import voice_intent_router
+
+    mode = settings.voice_intent_mode
+    if mode not in ("shadow", "on"):
+        return {"mode": "off", "intent": None, "tier": "off"}
+    d = await voice_intent_router.route(req.text, use_llm=req.llm)
+    return {
+        "mode": mode, "intent": d.intent, "tier": d.tier, "score": round(d.score, 3), "margin": round(d.margin, 3),
+        "top": d.top, "ms": d.latency_ms,
+    }

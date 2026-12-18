@@ -283,6 +283,14 @@ class Settings(BaseSettings):
     proactive_timezone: str = "America/Los_Angeles"  # for the quiet hours and the limit per day
     signal_key_git: str = ""                # at least 32 characters, the same for scripts/git_signals.py
     signal_key_cadence: str = ""            # at least 32 characters, the same for scripts/cadence_signals.py
+    # Meaning-based routing of spoken task questions (see app/core/voice_intent.py): off | shadow | on.
+    voice_intent_mode: str = "off"
+    voice_intent_high: float = 0.91
+    voice_intent_margin: float = 0.0
+    voice_intent_low: float = 0.60
+    voice_intent_provider: str = "qwen-local"
+    voice_intent_model: str = "qwen4-local"
+    voice_intent_llm_timeout: float = 8.0
     # Weekly counts without names, for finding patterns later: automations, approvals, reviews, task_titles. Empty: none.
     pattern_sources: str = ""
     confidential_workspaces: str = ""       # names of projects and repositories that are never counted, comma-separated
