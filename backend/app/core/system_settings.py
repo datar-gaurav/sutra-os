@@ -230,6 +230,10 @@ SETTINGS_SCHEMA: dict[str, dict] = {
         "type": "bool", "group": "Memory", "label": "Interrupt Background Agents",
         "description": "Stop a background agent's model call when you need the model, then send it again",
     },
+    "claim_check_enabled": {
+        "type": "bool", "group": "Memory", "label": "Check Claims Against Tools",
+        "description": "Add a note when a reply says it did something that no tool of that turn did",
+    },
     "memory_search_mode": {
         "type": "str", "group": "Memory", "label": "Memory Search",
         "description": "'hybrid' (meaning and keywords), 'semantic' or 'keyword'",

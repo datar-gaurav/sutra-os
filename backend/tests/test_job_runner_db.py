@@ -19,6 +19,7 @@ from app import models  # noqa: F401
 from app.core import job_runner as jr
 from app.core import memory_extraction as mx
 from app.core.priority import PriorityGate
+from app.config import settings
 from app.core.system_settings import sys_settings
 from app.models.agent import Agent
 from app.models.background_job import BackgroundJob
@@ -178,6 +179,8 @@ async def test_no_connection_held_while_the_model_works(env):
 
 async def test_explicit_fact_is_saved_at_once_and_embedded_later(env):
     env.mp.setitem(sys_settings._overrides, "embedding_provider", "local")
+    env.mp.setattr(settings, "local_embedding_model", "nomic-embed-text-v1.5")  # not the machine's .env
+    env.mp.setattr(mx.local_embedder, "_served", "")
     async with env.db() as db:
         agent = await db.get(Agent, "a1")
         assert await mx.save_explicit_fact(db, agent, "Remember that my dentist is Dr. Rao")
@@ -198,6 +201,7 @@ async def test_explicit_fact_is_saved_at_once_and_embedded_later(env):
 
 
 async def test_only_private_agents_memories_are_embedded_when_not_global(env):
+    env.mp.setitem(sys_settings._overrides, "embedding_provider", "auto")  # not the machine's .env
     async with env.db() as db:
         db.add(Agent(id="p1", name="P", llm_provider="x", llm_model="m", execution_profile="private_local"))
         db.add_all([Memory(agent_id="p1", content="private one"), Memory(agent_id="a1", content="other")])

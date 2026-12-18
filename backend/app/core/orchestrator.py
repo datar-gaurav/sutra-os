@@ -33,6 +33,7 @@ from app.core import evaluation, turn_budget
 from app.core.model_choice import alternatives, describe, first_choice, may_switch, switch_note, why
 from app.core.model_errors import is_retriable, is_too_large
 from app.core.retry import RetryConfig, retry_with_backoff
+from app.core import claim_check
 from app.core.turn_run import (
     EmptyCompletionError,
     TurnRun,
@@ -572,6 +573,8 @@ class Orchestrator:
                     ai_content, failed = no_reply(tool_names(output_messages, len(messages)))
                     if failed:
                         raise EmptyCompletionError(ai_content)
+                elif claim_check.enabled():
+                    ai_content += claim_check.check(ai_content, tool_names(output_messages, len(messages)))
 
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
 
@@ -922,6 +925,12 @@ class Orchestrator:
                     if failed:
                         raise EmptyCompletionError(full_output)
                     yield {"type": "token", "content": full_output}
+                elif claim_check.enabled():
+                    # Tokens are already sent, so a claim with nothing behind it gets a note after it.
+                    done = list(dict.fromkeys([t["name"] for t in tool_calls] + await run.tools_done(executor, messages)))
+                    if note := claim_check.check(full_output, done):
+                        full_output += note
+                        yield {"type": "token", "content": note}
 
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
 

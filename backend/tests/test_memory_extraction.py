@@ -78,6 +78,11 @@ def test_vectors_from_different_models_are_never_compared():
 
 
 def test_private_turns_use_the_local_embedder(monkeypatch):
+    from app.config import settings
+    from app.core.system_settings import sys_settings
+
+    monkeypatch.setattr(settings, "embedding_provider", "auto")  # not the machine's .env
+    monkeypatch.setattr(sys_settings, "get", lambda k, _g=sys_settings.get: "auto" if k == "embedding_provider" else _g(k))
     assert embedding_service.mode() == "auto"
     with profile_scope(True):
         assert embedding_service.mode() == "local"
@@ -100,7 +105,11 @@ async def _embedder(handler):
     return e
 
 
-async def test_local_embedder_prefixes_orders_and_backs_off():
+async def test_local_embedder_prefixes_orders_and_backs_off(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "local_embedding_document_prefix", "search_document: ")
+    monkeypatch.setattr(settings, "local_embedding_query_prefix", "search_query: ")
     calls = []
 
     def ok(request):

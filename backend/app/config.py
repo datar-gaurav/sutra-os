@@ -238,6 +238,9 @@ class Settings(BaseSettings):
     # Let a user's turn stop a background agent's model call, which is then sent
     # again. Costs some repeated work; tools are never repeated.
     background_interrupt_inference: bool = False
+    # Add a note to a reply that says it did something (asked an agent, sent a
+    # message, saved, ran) when no matching tool ran in that turn.
+    claim_check_enabled: bool = True
 
     # Prompt cache
     prompt_cache_ttl: int = 1800          # seconds (30 min)
