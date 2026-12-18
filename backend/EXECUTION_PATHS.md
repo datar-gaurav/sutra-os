@@ -33,6 +33,7 @@ Kinds of control:
 | `cli/gemini.py` | command-line agent | gate, person |
 | `core/scheduler.py` | jobs: agents (gate); n8n, Docker scripts, email and Telegram output (permission); hourly fleet triage (permission) | gate, permission |
 | `core/webhook_service.py` | outgoing webhooks | permission |
+| `core/voice_intent.py` | meaning-based routing of spoken task questions: reads the local model keeper's status (this Mac only, never starts a model) and asks the already-loaded local model for a one-word answer. It can only name one of eight read-only summaries; it starts, sends and changes nothing | person (API key), reads (this Mac), model (local only); shadow mode never runs it while a turn is active |
 
 New jobs, workflows, triggers and check-ins are durable (`core/automations.py`): each agent step is a
 durable run. Those from before S3 run in memory until the gate is enforced. Steps without an agent

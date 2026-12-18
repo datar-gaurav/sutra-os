@@ -290,7 +290,11 @@ class Settings(BaseSettings):
     voice_intent_low: float = 0.60
     voice_intent_provider: str = "qwen-local"
     voice_intent_model: str = "qwen4-local"
+    voice_intent_keeper_model: str = "qwen"  # the keeper's name for the model behind voice_intent_model
     voice_intent_llm_timeout: float = 8.0
+    voice_intent_clarify_margin: float = 0.02   # two confusable answers this close: ask which
+    voice_intent_semantic_gap: float = 0.10     # the shortcut also needs this much lead over the best general-conversation example
+    voice_intent_general_gap: float = 0.0       # a question this much nearer to ordinary conversation skips the model tier
     # Weekly counts without names, for finding patterns later: automations, approvals, reviews, task_titles. Empty: none.
     pattern_sources: str = ""
     confidential_workspaces: str = ""       # names of projects and repositories that are never counted, comma-separated

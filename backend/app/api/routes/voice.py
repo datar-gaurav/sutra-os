@@ -141,6 +141,19 @@ async def voice_health():
 class IntentRequest(BaseModel):
     text: str = Field(min_length=1, max_length=400)
     llm: bool = True  # False: embedding tier only (used to measure the tiers apart)
+    defer: bool = False  # the model tier, if needed, runs later when nobody is using the model; the answer is a ticket
+    matcher: str | None = None  # what the app's exact matcher decided; only a question it left alone needs the model tier
+    evaluate: bool = False  # measurement only: run the model tier now even in shadow mode. The app never sends this.
+
+
+def _answer(mode: str, d, extra: dict | None = None) -> dict:
+    out = {
+        "mode": mode, "intent": d.intent, "tier": d.tier, "score": round(d.score, 3), "margin": round(d.margin, 3), "gap": d.gap,
+        "top": d.top, "ms": d.latency_ms, "embed_ms": d.embed_ms, "model_ms": d.model_ms,
+    }
+    if d.options:
+        out["options"] = d.options
+    return {**out, **(extra or {})}
 
 
 @router.post("/intent")
@@ -148,15 +161,29 @@ async def route_intent(req: IntentRequest):
     """Which read-only task answer, if any, a spoken question asks for (VOICE_INTENT_MODE off | shadow | on).
 
     The answer names an intent and how it was decided. It never carries the text back, and it can only name a
-    read-only answer; the client keeps its own exact matcher first and decides what to do with it.
+    read-only answer; the client keeps its own exact matcher first and decides what to do with it. In shadow mode
+    the model tier is deferred (see DeferredModelTier) so that it can never hold up a reply or wake the model.
     """
-    from app.core.voice_intent import voice_intent_router
+    from app.core.voice_intent import deferred_model_tier, voice_intent_router
 
     mode = settings.voice_intent_mode
     if mode not in ("shadow", "on"):
         return {"mode": "off", "intent": None, "tier": "off"}
-    d = await voice_intent_router.route(req.text, use_llm=req.llm)
-    return {
-        "mode": mode, "intent": d.intent, "tier": d.tier, "score": round(d.score, 3), "margin": round(d.margin, 3),
-        "top": d.top, "ms": d.latency_ms,
-    }
+    known = req.matcher not in (None, "", "none")  # the matcher already answered: only compare, no model tier
+    shadow = (mode == "shadow" or req.defer) and not req.evaluate
+    d = await voice_intent_router.route(req.text, use_llm=req.llm and not shadow and not known)
+    if d.tier == "unsure" and shadow and not known and req.llm:
+        ticket = deferred_model_tier.start(req.text, d)
+        return _answer(mode, d, {"ticket": ticket} if ticket else None)
+    return _answer(mode, d)
+
+
+@router.get("/intent/{ticket}")
+async def route_intent_result(ticket: str):
+    """The deferred model tier's answer: pending, or done with the tier, intent and how long the model took."""
+    from app.core.voice_intent import deferred_model_tier
+
+    entry = deferred_model_tier.get(ticket)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Unknown or expired")
+    return {k: v for k, v in entry.items() if k != "at"}

@@ -788,6 +788,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Failed to seed Google rate limits: {e}")
 
+    # Meaning-based voice routing: build its example bank before a spoken question needs it (shadow or on only).
+    from app.config import settings as _s
+
+    if _s.voice_intent_mode in ("shadow", "on"):
+        from app.core.voice_intent import voice_intent_router
+
+        asyncio.create_task(voice_intent_router.warm())
+
     # Start Slack bot in background (if configured)
     slack_task = None
     chat_bots = not is_private()
