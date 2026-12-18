@@ -38,6 +38,11 @@ async def test_an_unknown_agent_gets_the_list(agents):
         assert "not running" in answer and "Claude Haiku" in answer
 
 
+def test_a_line_copied_from_the_list_finds_the_agent():
+    assert agent_tools._name("- Claude Haiku: Only answers: quick questions") == "claude haiku"
+    assert agent_tools._name(" Claude Haiku ") == "claude haiku"
+
+
 def test_no_made_up_agent_is_named_as_an_example():
     for tool in (agent_tools.ask_agent_async, agent_tools.discuss_with_agent_async, agent_tools.control_agent_async):
         text = tool.description + str(tool.args)

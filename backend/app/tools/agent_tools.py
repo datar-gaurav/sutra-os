@@ -33,7 +33,7 @@ def ask_agent(agent_name: str, message: str) -> str:
     for aid in agent_manager.get_running_agents():
         entry = agent_manager._running_agents.get(aid, {})
         config = entry.get("config", {})
-        if config.get("name", "").lower() == agent_name.lower():
+        if config.get("name", "").lower() == _name(agent_name):
             agent_id = aid
             break
             
@@ -68,6 +68,11 @@ _PRIVATE = ("Error: That agent keeps its data on this Mac, and this one may use 
 LIST = "?"
 
 
+def _name(given: str) -> str:
+    """The name as a model may give it: also a whole line copied from the list."""
+    return given.strip().removeprefix("- ").split(": ", 1)[0].strip().lower()
+
+
 def running_agents() -> str:
     """The agents that can be asked now, one a line, with what each is for. Only these exist."""
     from app.core.agent_manager import agent_manager
@@ -91,8 +96,8 @@ class AskAgentInput(BaseModel):
 async def ask_agent_async(agent_name: str, message: str) -> str:
     """Ask another running agent a question or delegate a task to them.
 
-    To learn which agents exist and what each is for, call it with agent_name "?" first.
-    Never name or suggest an agent that wasn't in that list.
+    If you don't know the exact name, or are asked which agents exist, call it with agent_name "?"
+    first: it lists the running agents and what each is for. Never name or suggest any other agent.
 
     Args:
         agent_name: The exact name of the target agent (call ask_agent with agent_name "?" for the list).
@@ -113,7 +118,7 @@ async def ask_agent_async(agent_name: str, message: str) -> str:
     for aid in agent_manager.get_running_agents():
         entry = agent_manager._running_agents.get(aid, {})
         config = entry.get("config", {})
-        if config.get("name", "").lower() == agent_name.lower():
+        if config.get("name", "").lower() == _name(agent_name):
             agent_id = aid
             break
             
@@ -186,7 +191,7 @@ async def discuss_with_agent_async(
     for aid in agent_manager.get_running_agents():
         entry = agent_manager._running_agents.get(aid, {})
         config = entry.get("config", {})
-        if config.get("name", "").lower() == agent_name.lower():
+        if config.get("name", "").lower() == _name(agent_name):
             target_id = aid
             break
 
