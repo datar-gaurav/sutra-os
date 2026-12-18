@@ -41,6 +41,16 @@ def _gate(facts: dict, now: datetime) -> Parts | None:
     return Parts(1 - 0.2 * hours, 0.7, 1.0) if 0 < hours <= 2 else None
 
 
+def _overdue(facts: dict, now: datetime) -> Parts | None:
+    # Long overdue is more often forgotten than urgent, so it counts for less than a few days overdue.
+    days = facts["oldest_days"]
+    return Parts(min(0.4 + 0.1 * days, 0.8) if days <= 5 else 0.5, 0.5, 0.7)
+
+
+def _brief_age(facts: dict, now: datetime) -> Parts | None:
+    return Parts(0.3, 0.3, 0.6) if facts["hours"] >= 30 else None  # the app writes one a day when it runs
+
+
 # By (source, kind) of the signal.
 RULES: dict[tuple[str, str], Rule] = {
     ("sutra", "broken_tests"): Rule(
@@ -54,6 +64,23 @@ RULES: dict[tuple[str, str], Rule] = {
         lambda f: f"{f['name']} was interrupted during an action. Nobody knows whether it happened."),
     ("sutra", "gate_expiring"): Rule(
         "gate_expiring", _gate, lambda f: f"{f['name']} waits for your approval, which expires soon."),
+    ("cadence", "overdue"): Rule(
+        "cadence_overdue", _overdue,
+        lambda f: f"{_count(f['count'], 'task')} in Cadence {'is' if f['count'] == 1 else 'are'} overdue, "
+                  f"the oldest by {_count(f['oldest_days'], 'day')}."),
+    ("cadence", "due_soon"): Rule(
+        "cadence_due_soon", lambda f, now: Parts(0.6, 0.6, 0.8),
+        lambda f: f"{_count(f['count'], 'task')} in Cadence {'is' if f['count'] == 1 else 'are'} due within two days."),
+    ("cadence", "inbox"): Rule(
+        "cadence_inbox", lambda f, now: Parts(0.3, 0.4, 0.7) if f["count"] >= 10 else None,
+        lambda f: f"Cadence's Inbox has {_count(f['count'], 'item')} waiting to be sorted."),
+    ("cadence", "open_load"): Rule(
+        "cadence_open_load", lambda f, now: Parts(0.2, 0.3, 0.6) if f["count"] >= 40 else None,
+        lambda f: f"Cadence has {_count(f['count'], 'open task')}."),
+    ("cadence", "brief_age"): Rule(
+        "cadence_brief_age", _brief_age,
+        lambda f: f"Cadence's brief is {int(f['hours'] // 24)} days old. Is Cadence still running?" if f["hours"] >= 48
+        else "Cadence's brief is more than a day old. Is Cadence still running?"),
     ("git", "unpushed"): Rule(
         "unpushed", _unpushed,
         lambda f: f"{f['repo']} has {_count(f['commits'], 'commit')} on {_count(f['branches'], 'branch', 'branches')} "

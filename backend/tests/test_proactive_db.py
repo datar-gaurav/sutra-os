@@ -33,6 +33,7 @@ pytestmark = pytest.mark.skipif(not rs.URL, reason="SUTRA_TEST_DATABASE_URL not 
 LA = ZoneInfo("America/Los_Angeles")
 NOON = datetime(2026, 12, 16, 12, 0, tzinfo=LA)
 KEY = "g" * 40
+CADENCE_KEY = "c" * 40
 
 
 @pytest.fixture
@@ -303,6 +304,7 @@ async def web(pro, monkeypatch):
 
     monkeypatch.setattr("app.core.security.settings.secret_key", "x" * 40)
     monkeypatch.setattr(settings, "signal_key_git", KEY)
+    monkeypatch.setattr(settings, "signal_key_cadence", CADENCE_KEY)
     app = FastAPI()
     app.include_router(route.source_router)
     app.include_router(route.router)
@@ -334,6 +336,52 @@ async def test_git_reports_need_their_key_and_hold_only_figures(web):
     assert len(await rows(web, Signal)) == 1
     await web.send("POST", "/signals/git", key=KEY, version=1, items=[])
     assert (await rows(web, Signal))[0].ended_at
+
+
+def cadence(**kw):
+    return {"version": 1, "open_tasks": 5, "overdue_tasks": 2, "oldest_overdue_days": 3, "due_soon_tasks": 1, "inbox_tasks": 0,
+            "brief_age_hours": 2.0} | kw
+
+
+async def test_cadence_reports_have_their_own_key_and_can_hold_only_figures(web):
+    for key in ("", "x" * 40, KEY):  # the git key opens nothing here, and the other way round
+        assert (await web.send("POST", "/signals/cadence", key=key, **cadence())).status_code == 401
+    assert (await web.send("POST", "/signals/git", key=CADENCE_KEY, version=1, items=[])).status_code == 401
+    assert (await web.send("GET", "/proactive/report", key=CADENCE_KEY)).status_code in (401, 403), "the key opens nothing else"
+    # no field exists for a title, a message or a name
+    for wrong in ({"title": "Pay the bank"}, {"tasks": [{"title": "x"}]}, {"overdue_tasks": -1}, {"open_tasks": "many"}, {"brief_age_hours": "old"}):
+        assert (await web.send("POST", "/signals/cadence", key=CADENCE_KEY, **(cadence() | wrong))).status_code == 422
+    assert (await web.send("POST", "/signals/cadence", key=CADENCE_KEY, **cadence(version=2))).status_code == 422
+    for _ in range(5):
+        assert (await web.send("POST", "/signals/cadence", key=CADENCE_KEY, **cadence())).status_code == 204
+    kinds = {r.kind: r for r in await rows(web, Signal) if r.source == "cadence"}
+    assert set(kinds) == {"overdue", "due_soon", "open_load", "brief_age"}  # an empty Inbox says nothing
+    assert kinds["overdue"].facts == {"count": 2, "oldest_days": 3}
+    # fixing it ends the signal
+    await web.send("POST", "/signals/cadence", key=CADENCE_KEY, **cadence(overdue_tasks=0, oldest_overdue_days=0))
+    after = {r.kind: r for r in await rows(web, Signal) if r.source == "cadence"}
+    assert after["overdue"].ended_at and not after["due_soon"].ended_at
+
+
+async def test_cadence_signals_become_suggestions_in_shadow_with_fixed_sentences(web):
+    from app.core.proactive.rules import RULES
+
+    await web.send("POST", "/signals/cadence", key=CADENCE_KEY, **cadence(inbox_tasks=12, open_tasks=50, brief_age_hours=60.0))
+    await shadow.look(NOON)
+    texts = sorted(RULES[("cadence", k)].text(f) for k, f in [
+        ("overdue", {"count": 2, "oldest_days": 3}), ("due_soon", {"count": 1}), ("inbox", {"count": 12}),
+        ("open_load", {"count": 50}), ("brief_age", {"hours": 60.0}), ("brief_age", {"hours": 30.0})])
+    assert texts == sorted(["Cadence has 50 open tasks.", "Cadence's Inbox has 12 items waiting to be sorted.",
+                            "Cadence's brief is 2 days old. Is Cadence still running?",
+                            "Cadence's brief is more than a day old. Is Cadence still running?",
+                            "1 task in Cadence is due within two days.", "2 tasks in Cadence are overdue, the oldest by 3 days."])
+    told = [s for s in await rows(web, Suggestion) if s.subject.startswith("cadence:")]
+    assert told, "the signals are judged like any other"
+    assert all(s.facts and "title" not in str(s.facts) for s in told)
+    # a low figure is no suggestion at all
+    assert RULES[("cadence", "inbox")].judge({"count": 3}, NOON) is None
+    assert RULES[("cadence", "open_load")].judge({"count": 10}, NOON) is None
+    assert RULES[("cadence", "brief_age")].judge({"hours": 8.0}, NOON) is None
 
 
 async def test_the_formulas_are_shown_only_after_the_answer(web):
@@ -436,20 +484,20 @@ async def test_a_silent_source_is_told_from_a_quiet_one(web, monkeypatch):
         async with web.db() as db:
             return await metrics.report(db, rs.USER, at)
 
-    assert state(await report()) == {"sutra": "never", "git": "never"}
+    assert state(await report()) == {"sutra": "never", "git": "never", "cadence": "never"}
     await shadow.look(now)
     assert (await web.send("POST", "/signals/git", key=KEY, version=1, items=[unpushed()])).status_code == 204
     found = await report()
-    assert state(found) == {"sutra": "ok", "git": "ok"} and found["sources"][1]["active_signals"] == 1
-    assert state(await report(now + timedelta(minutes=20))) == {"sutra": "silent", "git": "ok"}
-    assert state(await report(now + timedelta(minutes=40))) == {"sutra": "silent", "git": "silent"}
+    assert state(found) == {"sutra": "ok", "git": "ok", "cadence": "never"} and found["sources"][1]["active_signals"] == 1
+    assert state(await report(now + timedelta(minutes=20))) == {"sutra": "silent", "git": "ok", "cadence": "never"}
+    assert state(await report(now + timedelta(minutes=40))) == {"sutra": "silent", "git": "silent", "cadence": "never"}
 
     async def broken(db, *_):
         await db.execute(text("SELECT secret_name FROM no_such_table"))
     monkeypatch.setattr(sources, "from_sutra", broken)
     await shadow.look(now + timedelta(minutes=1))
     found = await report(now + timedelta(minutes=1))
-    assert state(found) == {"sutra": "failing", "git": "ok"} and found["sources"][0]["error"] == "ProgrammingError"
+    assert state(found) == {"sutra": "failing", "git": "ok", "cadence": "never"} and found["sources"][0]["error"] == "ProgrammingError"
     assert any(s.subject.startswith("git:") for s in await rows(web, Suggestion)), "the other source goes on"
 
 
@@ -463,5 +511,5 @@ async def test_activity_shows_each_local_day(web):
 
 
 def test_every_rule_has_a_sentence_and_a_name():
-    assert len(BY_NAME) == len(RULES) == 5
+    assert len(BY_NAME) == len(RULES) == 10
     assert automations.FINISHED

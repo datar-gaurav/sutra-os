@@ -44,7 +44,7 @@ def know(*values: str | None) -> None:
 def know_settings() -> None:
     from app.config import settings
 
-    secret = re.compile(r"(?:_key|_token|_secret|password|^signal_key_git)$")
+    secret = re.compile(r"(?:_key|_token|_secret|password|^signal_key_git|^signal_key_cadence)$")
     know(*(v for k, v in settings.model_dump().items()
            if isinstance(v, str) and secret.search(k) and k != "whatsapp_verify_token"))
 

@@ -45,6 +45,23 @@ class GitReport(BaseModel):
     items: list[Unpushed] = Field(max_length=100)
 
 
+class CadenceReport(BaseModel):
+    """Counts from Cadence's tasks and brief, and nothing else: no title, no message, no name. Version 1.
+
+    ``brief_age_hours`` is None when Cadence has not written a brief at all.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal[1]
+    open_tasks: int = Field(ge=0, le=1_000_000)
+    overdue_tasks: int = Field(ge=0, le=1_000_000)
+    oldest_overdue_days: int = Field(ge=0, le=36_500)
+    due_soon_tasks: int = Field(ge=0, le=1_000_000)  # not overdue, due within two days
+    inbox_tasks: int = Field(ge=0, le=1_000_000)
+    brief_age_hours: float | None = Field(ge=0, le=1_000_000)
+
+
 async def store(db: Any, user_id: str, source: str, found: dict[str, tuple[str, dict, datetime | None]]) -> None:
     """``found``: key → (kind, facts, when it ends by itself). The caller commits."""
     # In a fixed order, so that two reports at once can't block each other.
@@ -73,6 +90,23 @@ async def from_git(db: Any, user_id: str, report: GitReport) -> None:
             "oldest_at": i.oldest_at.astimezone(timezone.utc).isoformat()}, None)
         for i in report.items})
     await heard(db, user_id, "git", datetime.now(timezone.utc))
+
+
+async def from_cadence(db: Any, user_id: str, report: CadenceReport) -> None:
+    """Each is said only while it is the case, so that fixing it ends the signal."""
+    found: dict[str, tuple[str, dict, datetime | None]] = {}
+    if report.overdue_tasks:
+        found["overdue"] = ("overdue", {"count": report.overdue_tasks, "oldest_days": report.oldest_overdue_days}, None)
+    if report.due_soon_tasks:
+        found["due_soon"] = ("due_soon", {"count": report.due_soon_tasks}, None)
+    if report.inbox_tasks:
+        found["inbox"] = ("inbox", {"count": report.inbox_tasks}, None)
+    if report.open_tasks:
+        found["open_load"] = ("open_load", {"count": report.open_tasks}, None)
+    if report.brief_age_hours is not None:
+        found["brief_age"] = ("brief_age", {"hours": round(report.brief_age_hours, 1)}, None)
+    await store(db, user_id, "cadence", found)
+    await heard(db, user_id, "cadence", datetime.now(timezone.utc))
 
 
 async def from_sutra(db: Any, user_id: str, now: datetime) -> None:

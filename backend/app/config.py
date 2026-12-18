@@ -282,6 +282,7 @@ class Settings(BaseSettings):
     proactive_mode: str = "off"             # off, or shadow: records what it would suggest, and says nothing
     proactive_timezone: str = "America/Los_Angeles"  # for the quiet hours and the limit per day
     signal_key_git: str = ""                # at least 32 characters, the same for scripts/git_signals.py
+    signal_key_cadence: str = ""            # at least 32 characters, the same for scripts/cadence_signals.py
     # Weekly counts without names, for finding patterns later: automations, approvals, reviews, task_titles. Empty: none.
     pattern_sources: str = ""
     confidential_workspaces: str = ""       # names of projects and repositories that are never counted, comma-separated

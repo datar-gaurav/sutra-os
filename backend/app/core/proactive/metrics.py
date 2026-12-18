@@ -26,7 +26,7 @@ ANSWERS = ("useful_now", "useful_later", "known", "not_useful", "never")
 USEFUL = ("useful_now", "useful_later")
 DAYS, SHARE, AT_LEAST = 14, 0.70, 20
 # A source that says nothing for this long may have stopped.
-SILENT_AFTER = {"sutra": timedelta(minutes=5), "git": timedelta(minutes=30)}
+SILENT_AFTER = {"sutra": timedelta(minutes=5), "git": timedelta(minutes=30), "cadence": timedelta(minutes=30)}
 
 
 def _share(part: int, whole: int) -> float | None:

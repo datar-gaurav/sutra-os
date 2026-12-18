@@ -108,10 +108,23 @@ def _git(x_signal_key: str = Header(default="")) -> None:
         raise HTTPException(401, "Not a known source of signals")
 
 
-source_router = APIRouter(prefix="/signals", tags=["proactive"], dependencies=[Depends(_enabled), Depends(_git)])
+def _cadence(x_signal_key: str = Header(default="")) -> None:
+    key = settings.signal_key_cadence
+    if len(key) < 32 or not hmac.compare_digest(x_signal_key.encode(), key.encode()):
+        raise HTTPException(401, "Not a known source of signals")
 
 
-@source_router.post("/git", status_code=204)
+# Each source has its own key, so that one that leaks opens nothing of the other.
+source_router = APIRouter(prefix="/signals", tags=["proactive"], dependencies=[Depends(_enabled)])
+
+
+@source_router.post("/git", status_code=204, dependencies=[Depends(_git)])
 async def from_git(payload: sources.GitReport, db: AsyncSession = Depends(get_db)):
     await sources.from_git(db, await automations.owner(db, None), payload)
+    await db.commit()
+
+
+@source_router.post("/cadence", status_code=204, dependencies=[Depends(_cadence)])
+async def from_cadence(payload: sources.CadenceReport, db: AsyncSession = Depends(get_db)):
+    await sources.from_cadence(db, await automations.owner(db, None), payload)
     await db.commit()
