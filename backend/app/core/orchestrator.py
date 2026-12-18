@@ -43,6 +43,7 @@ from app.core.turn_run import (
     no_reply,
     reply_text,
     tool_names,
+    tool_records,
 )
 from app.core.token_guard import (
     emergency_trim,
@@ -573,8 +574,8 @@ class Orchestrator:
                     ai_content, failed = no_reply(tool_names(output_messages, len(messages)))
                     if failed:
                         raise EmptyCompletionError(ai_content)
-                elif claim_check.enabled():
-                    ai_content += claim_check.check(ai_content, tool_names(output_messages, len(messages)))
+                elif claim_check.enabled() and hasattr(executor, "aget_state"):  # a CLI agent acts outside the graph
+                    ai_content += claim_check.check(ai_content, tool_records(output_messages, len(messages)), message)
 
                 latency_ms = int((time.monotonic() - start_ms) * 1000)
 
@@ -925,10 +926,10 @@ class Orchestrator:
                     if failed:
                         raise EmptyCompletionError(full_output)
                     yield {"type": "token", "content": full_output}
-                elif claim_check.enabled():
+                elif claim_check.enabled() and hasattr(executor, "aget_state"):
                     # Tokens are already sent, so a claim with nothing behind it gets a note after it.
-                    done = list(dict.fromkeys([t["name"] for t in tool_calls] + await run.tools_done(executor, messages)))
-                    if note := claim_check.check(full_output, done):
+                    done = await run.tool_records_done(executor, messages)
+                    if note := claim_check.check(full_output, done, message):
                         full_output += note
                         yield {"type": "token", "content": note}
 

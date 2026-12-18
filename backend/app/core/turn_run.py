@@ -163,6 +163,24 @@ class TurnRun:
         state = await executor.aget_state(self._config)
         return tool_names(state.values.get("messages") or [], len(messages))
 
+    async def tool_records_done(self, executor: Any, messages: list[BaseMessage]) -> list[dict]:
+        """Like ``tools_done``, with each tool's arguments and whether it worked."""
+        if not hasattr(executor, "aget_state"):
+            return []
+        state = await executor.aget_state(self._config)
+        return tool_records(state.values.get("messages") or [], len(messages))
+
+
+def tool_records(messages: list[BaseMessage], already: int) -> list[dict]:
+    """What each tool of this turn was called with and whether it worked: name, args, ok, output."""
+    asked: dict[str, dict] = {}
+    for m in messages[already:]:
+        for call in m.tool_calls if isinstance(m, AIMessage) else []:
+            asked[call["id"]] = call.get("args") or {}
+    return [{"name": m.name or "a tool", "args": asked.get(m.tool_call_id, {}), "ok": m.status != "error",
+             "output": message_text(m)[:2000]}
+            for m in messages[already:] if isinstance(m, ToolMessage)]
+
 
 def tool_names(messages: list[BaseMessage], already: int) -> list[str]:
     return list(dict.fromkeys(m.name or "a tool" for m in messages[already:] if isinstance(m, ToolMessage)))
@@ -204,4 +222,4 @@ def failure_text(error: BaseException, tools: list[str]) -> str:
     return f"{text} (already done in this turn: {', '.join(tools)})" if tools else text
 
 
-__all__ = ["EmptyCompletionError", "NeedsApproval", "TurnRun", "UnsafeToRetry", "failure_text", "mark_tool_error", "message_text", "no_reply", "reply_text", "tool_names"]
+__all__ = ["EmptyCompletionError", "NeedsApproval", "TurnRun", "UnsafeToRetry", "failure_text", "mark_tool_error", "message_text", "no_reply", "reply_text", "tool_names", "tool_records"]
