@@ -51,6 +51,8 @@ async def refresh_rate_limit_cache(db) -> None:
             "tpm": limit.tokens_per_minute,
             "tpd": limit.tokens_per_day,
             "max_output": limit.max_output_tokens,
+            "itpm": limit.input_tokens_per_minute,
+            "otpm": limit.output_tokens_per_minute,
             "refresh_interval_hours": limit.refresh_interval_hours,
         }
     _cache_expires_at = time.monotonic() + _CACHE_TTL_SECONDS
@@ -124,6 +126,16 @@ async def check_capacity(
         if current_tpm + estimated_tokens > tpm_limit:
             return False, f"TPM limit would be exceeded ({current_tpm}+{estimated_tokens}/{tpm_limit})"
 
+    # Input and output a minute, where the provider counts them apart
+    itpm_limit, otpm_limit = limits.get("itpm"), limits.get("otpm")
+    if itpm_limit is not None or otpm_limit is not None:
+        used_in, used_out = await redis.mget(_key(provider, model, "itpm", minute_b), _key(provider, model, "otpm", minute_b))
+        used_in, used_out = int(used_in or 0), int(used_out or 0)
+        if itpm_limit is not None and used_in + estimated_tokens > itpm_limit:
+            return False, f"input tokens a minute would be exceeded ({used_in}+{estimated_tokens}/{itpm_limit})"
+        if otpm_limit is not None and used_out >= otpm_limit:
+            return False, f"output tokens a minute reached ({used_out}/{otpm_limit})"
+
     # Check TPD
     tpd_limit = limits.get("tpd")
     if tpd_limit is not None and estimated_tokens > 0:
@@ -165,6 +177,20 @@ async def record_usage(provider: str, model: str, tokens_used: int = 0, refresh_
         pipe.incrby(tpd_key, tokens_used)
         pipe.expire(tpd_key, rpd_ttl)
 
+    await pipe.execute()
+
+
+async def record_call(provider: str, model: str, input_tokens: int, output_tokens: int) -> None:
+    """One model call's input and output, for providers that limit them apart. Every call counts,
+    also each step of a turn with tools."""
+    redis = await get_redis()
+    minute_b = _minute_bucket()
+    pipe = redis.pipeline()
+    for metric, value in (("itpm", input_tokens), ("otpm", output_tokens)):
+        if value > 0:
+            key = _key(provider, model, metric, minute_b)
+            pipe.incrby(key, value)
+            pipe.expire(key, 120)
     await pipe.execute()
 
 
@@ -213,11 +239,14 @@ async def get_current_usage(provider: str, model: str, refresh_interval_hours: i
     tpm_key = _key(provider, model, "tpm", minute_b)
     tpd_key = _key(provider, model, "tpd", day_b)
 
-    values = await redis.mget(rpm_key, rpd_key, tpm_key, tpd_key)
+    values = await redis.mget(rpm_key, rpd_key, tpm_key, tpd_key,
+                              _key(provider, model, "itpm", minute_b), _key(provider, model, "otpm", minute_b))
 
     return {
         "rpm": int(values[0] or 0),
         "rpd": int(values[1] or 0),
         "tpm": int(values[2] or 0),
         "tpd": int(values[3] or 0),
+        "itpm": int(values[4] or 0),
+        "otpm": int(values[5] or 0),
     }

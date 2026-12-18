@@ -29,6 +29,7 @@ from app.core.callbacks import UsageCallbackHandler, spent
 from app.core.circuit_breaker import CircuitOpenError, get_breaker
 from app.core.prompt_cache import prompt_cache
 from app.core.local_models import STARTING, must_start
+from app.core import evaluation, turn_budget
 from app.core.model_choice import alternatives, describe, first_choice, may_switch, switch_note, why
 from app.core.model_errors import is_retriable, is_too_large
 from app.core.retry import RetryConfig, retry_with_backoff
@@ -427,7 +428,7 @@ class Orchestrator:
                 "output": f"This agent is private to its machine and can't reply through {reply_channel}.",
                 "error": True,
             }
-        with profile_scope(private, info):
+        with profile_scope(private, info), evaluation.scope(info), turn_budget.begin(info):
             refusal = tracing_refusal()
             if refusal:
                 return {"output": refusal, "error": True}
@@ -742,7 +743,7 @@ class Orchestrator:
         ``turn`` carries the state of a durable run (app/core/runs).
         """
         info = agent_manager.get_info(agent_id) or {}
-        with profile_scope(agent_is_private(info), info):
+        with profile_scope(agent_is_private(info), info), evaluation.scope(info), turn_budget.begin(info):
             refusal = tracing_refusal()
             if refusal:
                 yield {"type": "error", "content": refusal}
@@ -1239,7 +1240,8 @@ class Orchestrator:
         try:
             info = agent_manager.get_info(agent_id)
             if info and info.get("max_tool_calls_per_run"):
-                return info["max_tool_calls_per_run"] * 2 + 5
+                # The budget declines further tools first (app/core/turn_budget.py); this is the backstop.
+                return info["max_tool_calls_per_run"] * 2 + 9
         except Exception:
             pass
         return 31  # hard default: up to ~15 tool cycles
@@ -1266,6 +1268,10 @@ class Orchestrator:
             input_message, output_message, error_message = (
                 redact_text(str(t)) if t else t for t in (input_message, output_message, error_message))
             tool_calls = redact(tool_calls) if tool_calls else tool_calls
+            if (inside := evaluation.current()) and inside != agent_id:
+                # An agent a test asked: its trace belongs to the test, not to that agent's own record.
+                asked = (agent_manager.get_info(agent_id) or {}).get("name") or agent_id
+                agent_id, input_message = inside, f"[asked {asked}] {input_message or ''}"
             trace = ExecutionTrace(
                 agent_id=agent_id,
                 request_id=get_request_id() or None,

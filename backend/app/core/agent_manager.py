@@ -119,6 +119,7 @@ class AgentManager:
             "id": agent.id,
             "name": agent.name,
             "description": agent.description,
+            "evaluation": (agent.metadata_ or {}).get("evaluation") is True,
             "system_prompt": agent.system_prompt,
             "purpose_id": agent.purpose_id,
             "llm_provider": agent.llm_provider,
@@ -137,6 +138,7 @@ class AgentManager:
             "online_notification_enabled": agent.online_notification_enabled,
             "auto_approve_below": agent.auto_approve_below,
             "max_tool_calls_per_run": agent.max_tool_calls_per_run or 0,
+            "max_tokens_per_run": getattr(agent, "max_tokens_per_run", 0) or 0,
             "max_tokens_per_day": agent.max_tokens_per_day or 0,
             "skill_routing_enabled": getattr(agent, "skill_routing_enabled", None),
         }

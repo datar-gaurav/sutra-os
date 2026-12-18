@@ -15,6 +15,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
+from app.core import evaluation, turn_budget
 from app.core import action_policy, gate_stats
 from app.core.chat_models import EmptyCompletionError
 from app.core.execution_profile import PrivacyViolation, outside_limit
@@ -93,6 +94,10 @@ class TurnRun:
         if outside_limit(name):
             count(request, action, "refused")
             return refusal(request.tool_call)
+        if evaluation.holds(name):
+            return evaluation.recorded(request.tool_call)
+        if request.tool is not None and (declined := turn_budget.tool_call(request.tool_call)) is not None:
+            return declined
         if not action_policy.needs_approval(action):
             count(request, action, "allowed")
         elif request.tool is not None:

@@ -19,6 +19,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from sqlalchemy import select
 
+from app.core import evaluation, turn_budget
 from app.core import action_approvals, action_policy, gate_stats, vault
 from app.core.execution_profile import PrivacyViolation, outside_limit
 from app.core.read_only_tools import is_read_only
@@ -166,6 +167,10 @@ class DurableTurn(TurnRun):
         if outside_limit(call["name"]):
             count(request, action_policy.describe(call["name"], call["args"]), "refused")
             return refusal(call)  # nothing is recorded, because nothing starts
+        if evaluation.holds(call["name"]):
+            return evaluation.recorded(call)
+        if (declined := turn_budget.tool_call(call)) is not None:
+            return declined
         self._open += 1
         try:
             return await self._tool_call(request, execute)

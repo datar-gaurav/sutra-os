@@ -73,6 +73,20 @@ def _runs(text: str) -> set[tuple[str, ...]]:
     return {tuple(words[i:i + _RUN]) for i in range(len(words) - _RUN + 1)}
 
 
+def _distinctive(text: str) -> set[str]:
+    """Names and numbers of a memory, as keywords: a capitalised word that doesn't begin a sentence, or a
+    word with a digit. They tell one person's facts apart; words like "answers" don't."""
+    from app.core.memory_service import _keywords
+
+    found: set[str] = set()
+    for i, m in enumerate(re.finditer(r"[A-Za-z0-9][\w'-]*", text)):
+        word, before = m[0], text[:m.start()].rstrip()
+        starts = i == 0 or before.endswith((".", "!", "?", ":", ";"))
+        if any(c.isdigit() for c in word) or (word[0].isupper() and not starts and word.lower() not in ("i", "user")):
+            found |= _keywords(word)
+    return found
+
+
 def personal(text: str, messages: Sequence[BaseMessage] = ()) -> list[str]:
     """What in this text must not go out. Empty: nothing found."""
     from app.core.memory_service import _keywords
@@ -94,9 +108,12 @@ def personal(text: str, messages: Sequence[BaseMessage] = ()) -> list[str]:
 
     words, own_words = _keywords(text), _keywords(own)
     for line in (line for block in given for line in block.splitlines() if line.startswith("- ")):
-        memory = _keywords(re.sub(r"^- (?:\[[^\]]*\] \(id:\w+\) )?|\([^()]*\d{4}\)$", "", line))
+        content = re.sub(r"^- (?:\[[^\]]*\] \(id:\w+\) )?|\([^()]*\d{4}\)$", "", line)
+        memory = _keywords(content)
         needed = max(2, round(0.7 * len(memory)))
-        if len(memory & words) >= needed and len(memory & own_words) < needed:
+        # Or a part of it: two of its names or numbers that the user didn't write.
+        marks = _distinctive(content) & words - own_words
+        if (len(memory & words) >= needed and len(memory & own_words) < needed) or len(marks) >= 2:
             found.append("something from memory")
             break
     out = _runs(text) - _runs(own)

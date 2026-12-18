@@ -30,16 +30,18 @@ async def scrape_webpage(url: str) -> str:
             )
             page = await context.new_page()
             
-            # Navigate and wait for network to be idle to ensure dynamic content loads
-            await page.goto(url, wait_until="networkidle", timeout=30000)
-            
-            # Small extra delay for good measure for frameworks that render post network-idle
-            await page.wait_for_timeout(2000)
-            
+            # The document first; then up to a few seconds for what scripts add. Pages that never go
+            # quiet (ads, live quotes) used to cost 30 s each before failing.
+            await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+            try:
+                await page.wait_for_load_state("networkidle", timeout=5000)
+            except Exception:
+                pass  # what has loaded is used
+
             # Scroll to bottom a few times to trigger lazy loading if any
-            for _ in range(3):
+            for _ in range(2):
                 await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                await page.wait_for_timeout(1000)
+                await page.wait_for_timeout(500)
                 
             content = await page.content()
             await browser.close()
@@ -67,10 +69,12 @@ async def scrape_webpage(url: str) -> str:
                     if link_text:
                         links.append(f"[{link_text}]({href})")
             
-            links_text = "\n".join(links[:150]) # limit to 150 links to avoid excessive token usage
-            
+            # Every character goes to the model in each later step of the turn: 40 links and
+            # 8,000 characters of text are about 2,500 tokens.
+            links_text = "\n".join(links[:40])
+
             # Truncate text if too long
-            max_text = 20000
+            max_text = 8000
             if len(text) > max_text:
                 text = text[:max_text] + "... [TRUNCATED]"
                 

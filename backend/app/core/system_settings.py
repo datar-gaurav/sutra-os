@@ -53,6 +53,16 @@ SETTINGS_SCHEMA: dict[str, dict] = {
     },
 
     # ── Resilience ──────────────────────────────────────────────────────────
+    "turn_token_budget": {
+        "type": "int", "group": "Resilience", "label": "Tokens per Request",
+        "description": "What one request may use when its agent sets nothing. Then tools are declined and the "
+                       "model answers with what it has; at twice this the request stops. 0: no limit",
+    },
+    "turn_tool_call_budget": {
+        "type": "int", "group": "Resilience", "label": "Tool Calls per Request",
+        "description": "Tool calls one request may make when its agent sets nothing. Further ones are "
+                       "declined and the model answers with what it has. 0: no limit",
+    },
     "model_fallback": {
         "type": "str", "group": "Resilience", "label": "When a Model Fails",
         "description": "'say': use the agent's next model and say so; 'off': report the failure. "

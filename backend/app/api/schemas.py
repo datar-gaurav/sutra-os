@@ -117,6 +117,8 @@ class ModelRateLimitCreate(BaseModel):
     tokens_per_minute: int | None = None
     tokens_per_day: int | None = None
     max_output_tokens: int | None = Field(None, ge=1)
+    input_tokens_per_minute: int | None = None
+    output_tokens_per_minute: int | None = None
     refresh_interval_hours: int = 24
 
 class ModelRateLimitUpdate(BaseModel):
@@ -126,6 +128,8 @@ class ModelRateLimitUpdate(BaseModel):
     tokens_per_minute: int | None = None
     tokens_per_day: int | None = None
     max_output_tokens: int | None = Field(None, ge=1)
+    input_tokens_per_minute: int | None = None
+    output_tokens_per_minute: int | None = None
     refresh_interval_hours: int | None = None
 
 class ModelRateLimitResponse(BaseModel):
@@ -138,6 +142,8 @@ class ModelRateLimitResponse(BaseModel):
     tokens_per_minute: int | None
     tokens_per_day: int | None
     max_output_tokens: int | None = None
+    input_tokens_per_minute: int | None = None
+    output_tokens_per_minute: int | None = None
     refresh_interval_hours: int
     created_at: datetime
     updated_at: datetime
@@ -224,6 +230,7 @@ class AgentCreate(BaseModel):
     # Autonomy controls
     auto_approve_below: str | None = None  # null | "low" | "medium"
     max_tool_calls_per_run: int = 0  # 0 = unlimited
+    max_tokens_per_run: int = 0  # 0 = Settings' turn_token_budget
     max_tokens_per_day: int = 0  # 0 = unlimited
     # Privacy
     execution_profile: Literal["standard", "private_local"] = "standard"
@@ -290,6 +297,7 @@ class AgentUpdate(BaseModel):
     # Autonomy controls
     auto_approve_below: str | None = None
     max_tool_calls_per_run: int | None = None
+    max_tokens_per_run: int | None = None
     max_tokens_per_day: int | None = None
     # Privacy
     execution_profile: Literal["standard", "private_local"] | None = None
@@ -341,6 +349,7 @@ class AgentResponse(BaseModel):
     # Autonomy controls
     auto_approve_below: str | None = None
     max_tool_calls_per_run: int = 0
+    max_tokens_per_run: int = 0
     max_tokens_per_day: int = 0
     # Privacy
     execution_profile: str = "standard"

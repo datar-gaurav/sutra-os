@@ -99,6 +99,8 @@ class Agent(Base, TimestampMixin):
 
     # Execution budget per single invocation (0 = unlimited)
     max_tool_calls_per_run: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Tokens one request may use; 0 takes Settings' turn_token_budget (app/core/turn_budget.py).
+    max_tokens_per_run: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     # Daily token budget across all invocations (0 = unlimited)
     max_tokens_per_day: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -45,6 +45,8 @@ class UsageCallbackHandler(AsyncCallbackHandler):
         self.tokens_used = 0
         self.input_used = 0
         self._asked: dict[UUID, int] = {}  # estimated size of the requests under way
+        self._models: dict[UUID, tuple[str, str]] = {}  # provider and model of each call under way
+        self.calls = 0
         # We don't maintain a session directly since we might be called
         # concurrently, we'll spawn ad-hoc async paths via sessionmaker.
 
@@ -60,6 +62,9 @@ class UsageCallbackHandler(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> Any:
         """Run when chat model starts running."""
+        from app.core import turn_budget
+
+        turn_budget.check_hard()
         tools = (kwargs.get("invocation_params") or {}).get("tools") or []
         self._asked[run_id] = sum(map(estimate_messages_tokens, messages)) + (len(json.dumps(tools, default=str)) // 4 if tools else 0)
         
@@ -73,6 +78,8 @@ class UsageCallbackHandler(AsyncCallbackHandler):
                 elif tag.startswith("model:"):
                     model = tag.split(":", 1)[1]
 
+        if provider and model:
+            self._models[run_id] = (provider, model)
         if not provider or not model:
             # We didn't tag it properly, so we skip usage tracking
             logger.debug(f"Missing tracking tags in tags: {tags}")
@@ -151,11 +158,24 @@ class UsageCallbackHandler(AsyncCallbackHandler):
                 given, total = asked, asked + sum(len(g.text) for gens in response.generations for g in gens) // 4
             self.input_used += given
             self.tokens_used += total
+            self.calls += 1
+            from app.core import turn_budget
+
+            turn_budget.spend(total)
         except Exception as e:
             logger.warning("Couldn't count the tokens of a model call: %s", type(e).__name__)
+            return
+        if which := self._models.pop(run_id, None):
+            try:
+                from app.core.usage_tracker import record_call
+
+                await record_call(*which, given, max(total - given, 0))
+            except Exception as e:
+                logger.debug("Input and output of %s/%s not counted: %s", *which, type(e).__name__)
 
     async def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> Any:
         self._asked.pop(run_id, None)
+        self._models.pop(run_id, None)
 
 
 def _counted(response: LLMResult) -> tuple[int, int]:

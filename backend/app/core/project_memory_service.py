@@ -180,6 +180,10 @@ async def handle_project_switch(
     db: AsyncSession, agent_id: str, old_project_id: str | None, new_project_id: str
 ) -> str:
     """Execute project switch: save checkpoint, update tracking, return summary."""
+    from app.core import evaluation
+
+    if evaluation.current() or agent_id in await evaluation.eval_ids(db):
+        return ""  # a test switches no project
     from app.core.memory_service import memory_service
 
     # Save checkpoint in old project

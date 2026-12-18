@@ -231,6 +231,9 @@ class Settings(BaseSettings):
     # Off by default for voice, tool selection and memory extraction.
     # When a model fails: "say" uses the agent's next one and says so, "off" reports the failure
     model_fallback: str = "say"
+    # What one request may spend when its agent sets nothing (app/core/turn_budget.py). 0: no limit.
+    turn_token_budget: int = 0
+    turn_tool_call_budget: int = 15
     model_thinking: str = ""
     # Let a user's turn stop a background agent's model call, which is then sent
     # again. Costs some repeated work; tools are never repeated.

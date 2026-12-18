@@ -121,6 +121,8 @@ function FormModal({ initial, onSave, onClose }: FormModalProps) {
         tokens_per_minute: initial?.tokens_per_minute ?? "",
         tokens_per_day: initial?.tokens_per_day ?? "",
         max_output_tokens: initial?.max_output_tokens ?? "",
+        input_tokens_per_minute: initial?.input_tokens_per_minute ?? "",
+        output_tokens_per_minute: initial?.output_tokens_per_minute ?? "",
         refresh_interval_hours: initial?.refresh_interval_hours ?? 24,
     });
     const [saving, setSaving] = useState(false);
@@ -207,6 +209,8 @@ function FormModal({ initial, onSave, onClose }: FormModalProps) {
                 tokens_per_minute: form.tokens_per_minute === "" ? null : Number(form.tokens_per_minute),
                 tokens_per_day: form.tokens_per_day === "" ? null : Number(form.tokens_per_day),
                 max_output_tokens: form.max_output_tokens === "" ? null : Number(form.max_output_tokens),
+                input_tokens_per_minute: form.input_tokens_per_minute === "" ? null : Number(form.input_tokens_per_minute),
+                output_tokens_per_minute: form.output_tokens_per_minute === "" ? null : Number(form.output_tokens_per_minute),
                 refresh_interval_hours: Number(form.refresh_interval_hours) || 24,
             });
         } catch (err: unknown) {
@@ -389,6 +393,28 @@ function FormModal({ initial, onSave, onClose }: FormModalProps) {
                             value={form.max_output_tokens}
                             onChange={e => set("max_output_tokens", e.target.value)}
                             placeholder="Agent's own setting"
+                            className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-stone-600"
+                        />
+                    </div>
+                    <div>
+                        <label className="block text-xs font-medium text-gray-600 mb-1">Input tokens / Min (ITPM)</label>
+                        <input
+                            type="number"
+                            min={0}
+                            value={form.input_tokens_per_minute}
+                            onChange={e => set("input_tokens_per_minute", e.target.value)}
+                            placeholder="Not counted apart"
+                            className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-stone-600"
+                        />
+                    </div>
+                    <div>
+                        <label className="block text-xs font-medium text-gray-600 mb-1">Output tokens / Min (OTPM)</label>
+                        <input
+                            type="number"
+                            min={0}
+                            value={form.output_tokens_per_minute}
+                            onChange={e => set("output_tokens_per_minute", e.target.value)}
+                            placeholder="Not counted apart"
                             className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-stone-600"
                         />
                     </div>

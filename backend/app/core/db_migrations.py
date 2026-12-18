@@ -475,6 +475,18 @@ MIGRATIONS: list[tuple[str, str]] = [
         "model_rate_limits.max_output_tokens",
         "ALTER TABLE model_rate_limits ADD COLUMN IF NOT EXISTS max_output_tokens INTEGER",
     ),
+    (
+        "model_rate_limits.input_tokens_per_minute",
+        "ALTER TABLE model_rate_limits ADD COLUMN IF NOT EXISTS input_tokens_per_minute INTEGER",
+    ),
+    (
+        "model_rate_limits.output_tokens_per_minute",
+        "ALTER TABLE model_rate_limits ADD COLUMN IF NOT EXISTS output_tokens_per_minute INTEGER",
+    ),
+    (
+        "agents.max_tokens_per_run",
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS max_tokens_per_run INTEGER NOT NULL DEFAULT 0",
+    ),
 ]
 
 

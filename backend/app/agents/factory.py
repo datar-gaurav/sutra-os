@@ -95,10 +95,31 @@ def _make_trimming_prompt(system_prompt: str, max_tokens: int):
 
     def _prompt(state) -> list:
         messages = state["messages"] if isinstance(state, dict) else state.messages
-        all_msgs = [sys_msg] + list(messages)
+        all_msgs = [sys_msg] + shorten_old_tool_results(list(messages))
         return trim_messages_to_fit(all_msgs, max_tokens)
 
     return _prompt
+
+
+KEEP_WHOLE = 2  # the latest tool results go to the model whole
+OLD_RESULT = 1500  # characters an older one keeps
+
+
+def shorten_old_tool_results(messages: list) -> list:
+    """Each step of a turn sends everything before it again. A tool result the model has already
+    answered to keeps its start only; the latest ones stay whole. The saved state isn't changed."""
+    from langchain_core.messages import ToolMessage
+
+    results = [i for i, m in enumerate(messages) if isinstance(m, ToolMessage)]
+    old = set(results[:-KEEP_WHOLE]) if len(results) > KEEP_WHOLE else set()
+    out = []
+    for i, m in enumerate(messages):
+        text = m.content if isinstance(m.content, str) else None
+        if i in old and text is not None and len(text) > OLD_RESULT:
+            m = m.model_copy(update={"content": text[:OLD_RESULT] + f"\n[... {len(text) - OLD_RESULT:,} more characters, "
+                                                                       "shortened: the model has seen them]"})
+        out.append(m)
+    return out
 
 
 def _build_simple_chain(llm, system_prompt: str):

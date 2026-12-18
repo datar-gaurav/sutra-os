@@ -41,6 +41,15 @@ KEEP = timedelta(days=180)
 KEEP_SINGLE = timedelta(days=42)  # a title that didn't come back
 
 
+def _not_evaluation(agent_column):
+    """Not a test agent's (app.core.evaluation): kept here, so that this package imports nothing new."""
+    from sqlalchemy import exists
+
+    from app.models.agent import Agent
+
+    return ~exists().where(Agent.id == agent_column, Agent.metadata_["evaluation"].as_boolean().is_(True))
+
+
 def _names(value: str) -> set[str]:
     return {n.strip().casefold() for n in value.split(",") if n.strip()}
 
@@ -103,7 +112,8 @@ class _Week:
         found: dict[str, Counter] = {}
         for title, project, slug in (await self.db.execute(select(Conversation.title, Project.name, Project.slug).outerjoin(
                 Project, Project.id == Conversation.project_id).where(
-                self._in(Conversation.created_at), real(Conversation.created_at), Conversation.source == "ui", Conversation.untrusted.is_(False)))).all():
+                self._in(Conversation.created_at), real(Conversation.created_at), Conversation.source == "ui", Conversation.untrusted.is_(False),
+                _not_evaluation(Conversation.agent_id)))).all():
             if {(project or "").casefold(), (slug or "").casefold()} & secret:
                 continue
             if len(words := normal(title or "")) >= 8:  # "hi" isn't a task

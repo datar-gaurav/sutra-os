@@ -25,9 +25,11 @@ Model = tuple[str, str]
 
 
 def may_switch() -> bool:
+    """A test measures one model: it never moves to another (app/core/evaluation.py)."""
+    from app.core import evaluation
     from app.core.system_settings import sys_settings
 
-    return sys_settings.get("model_fallback") != "off"
+    return evaluation.current() is None and sys_settings.get("model_fallback") != "off"
 
 
 async def first_choice(info: dict[str, Any], purpose_id: str | None, db: AsyncSession | None) -> Model:

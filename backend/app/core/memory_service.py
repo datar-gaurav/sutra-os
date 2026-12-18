@@ -10,6 +10,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import defer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import evaluation
 from app.core.execution_profile import agents_are_private, profile_scope
 from app.core.embeddings import embedding_service, same_vector_space
 from app.core.job_runner import enqueue
@@ -212,6 +213,9 @@ class MemoryService:
         project_id: str | None = None,
         conversation_id: str | None = None,
     ) -> Memory:
+        agent_id, evaluating = await evaluation.owner(db, agent_id)
+        if evaluating:  # a test's memory stays with its agent, outside every project
+            project_id = None
         # Local vectors are added in the background, so saving never waits for them.
         local = embedding_service.mode() == "local"
         embedding = None if local else await embedding_service.aembed(content)
@@ -240,7 +244,7 @@ class MemoryService:
     ) -> Memory | None:
         """Update a memory's content and re-embed."""
         memory = await db.get(Memory, memory_id)
-        if not memory or memory.is_deleted:
+        if not memory or memory.is_deleted or await evaluation.keep_out(db, memory):
             return None
         memory.content = new_content
         await db.execute(delete(MemoryEmbedding).where(MemoryEmbedding.memory_id == memory_id))
@@ -259,7 +263,7 @@ class MemoryService:
     ) -> bool:
         """Soft-delete a memory with a reason."""
         memory = await db.get(Memory, memory_id)
-        if not memory:
+        if not memory or await evaluation.keep_out(db, memory):
             return False
         memory.is_deleted = True
         memory.deleted_reason = reason
@@ -272,7 +276,7 @@ class MemoryService:
     ) -> Memory | None:
         """Move a memory to a different tier."""
         memory = await db.get(Memory, memory_id)
-        if not memory or memory.is_deleted:
+        if not memory or memory.is_deleted or await evaluation.keep_out(db, memory):
             return None
         old_tier = memory.tier
         memory.tier = target_tier.value if isinstance(target_tier, MemoryTier) else target_tier
@@ -286,7 +290,7 @@ class MemoryService:
 
     async def delete(self, db: AsyncSession, memory_id: str) -> bool:
         memory = await db.get(Memory, memory_id)
-        if not memory:
+        if not memory or await evaluation.keep_out(db, memory):
             return False
         await db.delete(memory)
         return True
@@ -299,6 +303,8 @@ class MemoryService:
         Raises ValueError where it couldn't be honoured: all critical memories go
         into every prompt, so their number and length are limited.
         """
+        if await evaluation.keep_out(db, memory):
+            raise ValueError("a test can't change this memory")
         if critical and not memory.is_critical:
             if len(memory.content) > CRITICAL_MAX_CHARS:
                 raise ValueError(f"a critical memory can have at most {CRITICAL_MAX_CHARS} characters")
@@ -320,12 +326,17 @@ class MemoryService:
         self, db: AsyncSession, agent_id: str, project_id: str | None = None
     ) -> list[Memory]:
         """Every critical memory this agent may read: its own and shared ones."""
+        if inside := evaluation.current():
+            agent_id, project_id = inside, None
         in_project = Memory.project_id.is_(None)
         if project_id:
             in_project = or_(in_project, Memory.project_id == project_id)
+        owner = Memory.agent_id == agent_id
+        if not evaluation.current():
+            owner = or_(owner, Memory.agent_id.is_(None))
         result = await db.execute(
             select(Memory).where(
-                or_(Memory.agent_id == agent_id, Memory.agent_id.is_(None)),
+                owner,
                 in_project,
                 Memory.is_critical.is_(True),
                 Memory.is_deleted.is_(False),
@@ -337,6 +348,7 @@ class MemoryService:
         """The agent's own memory with this ID, or with this unique start of at least 8 characters."""
         if len(ref) < 8:
             return None
+        agent_id = evaluation.current() or agent_id
         rows = await db.execute(
             select(Memory).where(
                 Memory.agent_id == agent_id,
@@ -353,6 +365,7 @@ class MemoryService:
         self, db: AsyncSession, agent_id: str
     ) -> list[Memory]:
         """Get all core (Tier 1) memories for an agent. Always injected into context."""
+        agent_id = evaluation.current() or agent_id
         result = await db.execute(
             select(Memory).where(
                 Memory.agent_id == agent_id,
@@ -366,6 +379,7 @@ class MemoryService:
         self, db: AsyncSession, agent_id: str, tier: MemoryTier, limit: int = 50
     ) -> list[Memory]:
         """Get memories for an agent in a specific tier."""
+        agent_id = evaluation.current() or agent_id
         result = await db.execute(
             select(Memory).where(
                 Memory.agent_id == agent_id,
@@ -388,6 +402,8 @@ class MemoryService:
         project_id: str | None = None,
     ) -> list[Memory]:
         """Return the memories that fit best by meaning and words; being recent or important decides between close ones."""
+        if inside := evaluation.current():
+            agent_id, include_shared, project_id = inside, False, None
         stmt = select(Memory).where(Memory.is_deleted == False)
 
         if agent_id:
@@ -444,6 +460,8 @@ class MemoryService:
         tier: MemoryTier | None = None,
         limit: int = 200,
     ) -> list[Memory]:
+        if inside := evaluation.current():
+            agent_id, include_shared = inside, False
         stmt = select(Memory).where(
             Memory.is_deleted == False
         ).order_by(Memory.created_at.desc()).limit(limit)
