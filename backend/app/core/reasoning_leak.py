@@ -76,6 +76,17 @@ class LeakFilter:
                 return out
         return ""
 
+    def settle(self) -> str:
+        """The model's message or a tool call has begun: nothing more will come to decide on. Releases a short
+        message at once (\"I'll check that.\" before a slow tool) unless it is a reasoning opening."""
+        if self._mode is not None:
+            return ""
+        self._mode = "hold" if starts_with_reasoning(self._buffer) else "pass"
+        if self._mode == "pass":
+            out, self._buffer = self._buffer, ""
+            return out
+        return ""
+
     def finish(self) -> str:
         buffered, self._buffer = self._buffer, ""
         if self._mode == "hold":

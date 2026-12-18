@@ -59,3 +59,18 @@ def test_a_short_reply_is_released_at_the_end():
 def test_starts_with_reasoning():
     assert starts_with_reasoning("The user is asking about X")
     assert not starts_with_reasoning("Paris is the capital.")
+
+
+def test_a_short_line_before_a_slow_tool_is_shown_at_once():
+    f = LeakFilter()
+    assert f.feed("I'll send it. ") == ""  # still deciding
+    assert f.settle() == "I'll send it. "  # the model's message ended or a tool began
+    assert f.feed("Done.") == "Done."  # and what follows flows straight through
+    assert f.finish() == ""
+
+
+def test_settling_does_not_let_a_reasoning_opening_through():
+    f = LeakFilter()
+    assert f.feed("The user is asking") == ""
+    assert f.settle() == ""
+    assert f.finish() == "The user is asking"  # one line alone is kept: strip needs a whole transcript

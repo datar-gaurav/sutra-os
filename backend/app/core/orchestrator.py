@@ -890,12 +890,16 @@ class Orchestrator:
                             if shown := leak.feed(content):
                                 yield {"type": "token", "content": shown}
                     elif kind == "on_chat_model_end":
+                        if shown := leak.settle():
+                            yield {"type": "token", "content": shown}
                         # Capture the complete assembled message as a fallback in case
                         # streaming chunks produced empty text (e.g. thinking-model blocks)
                         output_msg = event.get("data", {}).get("output")
                         if output_msg is not None:
                             _last_ai_text = _extract_text(getattr(output_msg, "content", "") or "")
                     elif kind == "on_tool_start":
+                        if shown := leak.settle():
+                            yield {"type": "token", "content": shown}
                         tool_calls.append({
                             "name": event["name"],
                             "input": str(event.get("data", {}).get("input", "")),
