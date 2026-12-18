@@ -3,6 +3,7 @@
 Needs SUTRA_TEST_DATABASE_URL, like test_memory_safety_db.py.
 """
 
+import json
 import os
 from types import SimpleNamespace
 
@@ -196,3 +197,17 @@ async def test_an_asked_agents_trace_stays_with_the_test(env):
     async with env.db() as db:
         [trace] = (await db.execute(select(ExecutionTrace))).scalars().all()
     assert trace.agent_id == "bench" and trace.input_message.startswith("[asked ")
+
+
+async def test_a_held_call_is_in_the_tests_trace(env):
+    from app.core.orchestrator import orchestrator
+    from app.models.trace import ExecutionTrace
+
+    with evaluation.scope(TEST):
+        evaluation.recorded({"name": "create_task", "args": {"title": "Renew the car insurance"}, "id": "1"})
+        async with env.db() as db:
+            await orchestrator._save_trace(db, agent_id="bench", input_message="Create a task", tool_calls=[{"name": "list_tasks"}])
+    async with env.db() as db:
+        [trace] = (await db.execute(select(ExecutionTrace))).scalars().all()
+    calls = json.loads(trace.tool_calls)
+    assert [c["name"] for c in calls] == ["list_tasks", "create_task"] and calls[1]["held"] is True

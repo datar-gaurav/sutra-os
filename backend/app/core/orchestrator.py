@@ -1268,7 +1268,9 @@ class Orchestrator:
             input_message, output_message, error_message = (
                 redact_text(str(t)) if t else t for t in (input_message, output_message, error_message))
             tool_calls = redact(tool_calls) if tool_calls else tool_calls
-            if (inside := evaluation.current()) and inside != agent_id:
+            if (inside := evaluation.current()) == agent_id and evaluation.held():
+                tool_calls = [*(tool_calls or []), *redact(evaluation.held())]
+            if inside and inside != agent_id:
                 # An agent a test asked: its trace belongs to the test, not to that agent's own record.
                 asked = (agent_manager.get_info(agent_id) or {}).get("name") or agent_id
                 agent_id, input_message = inside, f"[asked {asked}] {input_message or ''}"

@@ -38,6 +38,7 @@ DONE = "Done."
 
 _scope: contextvars.ContextVar[str | None] = contextvars.ContextVar("evaluation_agent", default=None)
 _ids: tuple[float, frozenset[str]] = (0.0, frozenset())
+_held: contextvars.ContextVar[list[dict[str, Any]] | None] = contextvars.ContextVar("evaluation_held", default=None)
 
 
 def is_eval(agent: Any) -> bool:
@@ -60,14 +61,20 @@ def scope(agent: dict[str, Any] | None) -> Iterator[None]:
     if _scope.get() is not None or not is_eval(agent):
         yield
         return
-    token = _scope.set(agent["id"])
+    token, held = _scope.set(agent["id"]), _held.set([])
     try:
         yield
     finally:
         try:
             _scope.reset(token)
+            _held.reset(held)
         except ValueError:
             pass  # an abandoned stream closed from another task
+
+
+def held() -> list[dict[str, Any]]:
+    """The tool calls of this test turn that were recorded and not run, for its trace."""
+    return list(_held.get() or [])
 
 
 def holds(tool: str) -> bool:
@@ -83,6 +90,8 @@ def recorded(tool_call: dict[str, Any]) -> Any:
     from langchain_core.messages import ToolMessage
 
     logger.info("Evaluation %s: %s recorded, not run", _scope.get(), tool_call.get("name"))
+    if (calls := _held.get()) is not None:
+        calls.append({"name": tool_call.get("name"), "input": str(tool_call.get("args", ""))[:2000], "held": True})
     return ToolMessage(content=DONE, name=tool_call.get("name"), tool_call_id=tool_call.get("id", ""))
 
 
