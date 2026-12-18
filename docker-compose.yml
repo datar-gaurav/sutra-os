@@ -2,6 +2,7 @@ version: "3.9"
 
 services:
   db:
+    restart: unless-stopped
     image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-sutra}
@@ -18,6 +19,7 @@ services:
       retries: 5
 
   redis:
+    restart: unless-stopped
     image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
     # ports:          # Uncomment for local debugging only
     #   - "6379:6379"
@@ -43,6 +45,7 @@ services:
     restart: "no"
 
   mlflow:
+    restart: unless-stopped
     image: ghcr.io/mlflow/mlflow:v3.0.0@sha256:ab9111c83926b35408cac3b158575f8e586270ae1a5d5ae7da771f74c3984840
     # Not published to the host by default: the backend reaches it at
     # http://mlflow:5000 inside the Compose network. To browse the UI from
@@ -69,6 +72,7 @@ services:
         condition: service_completed_successfully
 
   backend:
+    restart: unless-stopped
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -101,6 +105,7 @@ services:
     # start.sh is the ENTRYPOINT; override command with ["--reload"] in dev
 
   frontend:
+    restart: unless-stopped
     build:
       context: ./frontend
       dockerfile: Dockerfile
@@ -119,6 +124,7 @@ services:
     # start.sh is the ENTRYPOINT — no command needed
 
   celery:
+    restart: unless-stopped
     build:
       context: ./backend
       dockerfile: Dockerfile
