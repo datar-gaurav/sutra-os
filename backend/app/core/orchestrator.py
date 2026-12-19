@@ -16,6 +16,7 @@ from app.core.redact import redact_text
 from app.core.execution_profile import (
     agent_is_private,
     capability_granted,
+    desktop_turn,
     is_private,
     model_is_local,
     profile_scope,
@@ -92,7 +93,11 @@ def _turn_hint() -> str:
     if current_kind(False) == VOICE:
         hints.append("The user is speaking and your answer is read aloud: use a few short plain sentences, "
                      "no lists, headings or markup.")
-    if tools_limited():
+    if desktop_turn():
+        hints.append("Apart from the two Mac tools you were given, you can't send, save, create, change or delete anything "
+                     "in this conversation; say so if asked. Call a Mac tool for real, don't describe a call in words. "
+                     "Say that something was checked or opened only if the tool answered that it was.")
+    elif tools_limited():
         hints.append("In this conversation you can't send, save, create, change or delete anything. If asked to, "
                      "say that you can't do it here and that it needs a new typed conversation. "
                      "Never say that you did it.")

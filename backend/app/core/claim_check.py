@@ -77,6 +77,27 @@ _KINDS: dict[str, tuple[str, re.Pattern[str], tuple[str, ...]]] = {
         ),
         ("write", "file", "sheet", "doc", "append", "update", "edit", "delete", "move", "rename", "clipboard"),
     ),
+    # On this Mac. Opening something is only backed by desktop_act that worked (which waited for Touch ID and was done);
+    # having looked is backed by a dry run. A spoken reply is the one that is likely to say so without having called anything.
+    "mac_opened": (
+        "opened something on the Mac",
+        re.compile(
+            rf"\b{_ACTOR}\s+(?:opened|previewed|brought up|displayed|showed)\b"
+            r"|\b(?:has been|was|is now|is)\s+(?:now\s+)?(?:opened|open|showing|displayed)\b.{0,50}\bPreview\b"
+            r"|\bPreview\b.{0,30}\b(?:is now|has now)\s+(?:showing|displaying|open)\b",
+            re.I,
+        ),
+        ("desktop_act",),
+    ),
+    "mac_checked": (
+        "checked something on the Mac",
+        re.compile(
+            r"\b(?:the )?dry run\s+(?:confirms|confirmed|shows|showed|says|said|found|verified|verifies|checked)\b"
+            rf"|\b{_ACTOR}\s+(?:checked|verified|confirmed)\b.{{0,40}}\b(?:file|PDF|photo|image|Mac|Preview)\b",
+            re.I,
+        ),
+        ("desktop_dry_run", "desktop_act"),
+    ),
 }
 
 _NOT_A_CLAIM = re.compile(

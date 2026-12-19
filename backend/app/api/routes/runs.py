@@ -18,6 +18,7 @@ from app.core.agent_manager import agent_manager
 from app.core.cli_agent_executor import CLI_PROVIDERS
 from app.core.execution_profile import agent_is_private, held_capabilities, profile_scope
 from app.core.rate_limiter import limiter
+from app.core import desktop
 from app.core.runs import store
 from app.core.runs.conversation import confirm
 from app.core.runs.executor import run_executor
@@ -43,10 +44,23 @@ class RunRequest(ChatRequest):
     # The message quotes what another agent wrote. Actions need approval from now on in this conversation.
     untrusted: bool = False
 
+    # A spoken request about the Mac. It adds desktop_dry_run and desktop_act to what the list names, and only
+    # then: the person has finished speaking, nothing else is in the conversation, and only a person's
+    # Touch ID can let the second one do anything. ``desktop_home``: where the model finds the user's folders.
+    desktop_request: bool = False
+    desktop_home: str | None = Field(default=None, pattern=r"^/(Users/[A-Za-z0-9._-]{1,64})$")
+
     @model_validator(mode="after")
     def _tentative_has_no_tools(self):
         if self.tentative and (self.tool_allowlist or self.background):
             raise ValueError("a tentative run can't have tools or run in the background")
+        if self.desktop_request:
+            if self.tentative or self.background or self.untrusted or self.input_mode != "voice":
+                raise ValueError("a request about the Mac is spoken, finished, in the foreground and from the person alone")
+            if not set(self.tool_allowlist or []) >= {"desktop_dry_run", "desktop_act"}:
+                raise ValueError("a request about the Mac names both desktop tools")
+        elif self.desktop_home is not None:
+            raise ValueError("desktop_home belongs to a request about the Mac")
         return self
 
 
@@ -104,6 +118,7 @@ async def capabilities():
         "operations": ["cancel", "pause", "resume", "resolve_effect", "confirm"],
         "tentative": True,
         "untrusted": True,
+        "voice_desktop": desktop.enabled(),
     }
 
 
@@ -122,6 +137,8 @@ async def create_run(
     body = payload.model_dump()
     if not payload.untrusted:
         del body["untrusted"]  # so that keys from before this field still match their request
+    if not payload.desktop_request:
+        del body["desktop_request"], body["desktop_home"]  # the same
     try:
         earlier = await store.find(user_id, idempotency_key, body)
     except store.RunConflict as e:

@@ -150,6 +150,22 @@ def origin() -> str:
     return _origin.get()
 
 
+# What a tool is called from is autonomous (see ``inside_tool``): what it sets off wasn't typed by a person.
+# The tool itself may still need to know how its own turn began, to refuse what nobody asked for.
+_turn_origin: ContextVar[str | None] = ContextVar("turn_origin_of_the_call", default=None)
+
+
+def caller_scope():
+    """Inside it, ``turn_origin()`` is how the turn that is calling began. Enter it before ``origin_scope``."""
+    return _scope(_turn_origin, _origin.get())
+
+
+def turn_origin() -> str:
+    """How the turn that called this tool began: typed, spoken or autonomous. Outside a tool call, the same as ``origin()``."""
+    found = _turn_origin.get()
+    return _origin.get() if found is None else found
+
+
 def enforced_scope(on: bool = True):
     """Enforce the gate inside this block. Never turns an outer enforcement off."""
     return _scope(_enforced, on or _enforced.get())

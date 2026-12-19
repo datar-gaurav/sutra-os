@@ -75,7 +75,7 @@ def count(request: Any, action: action_policy.Action, outcome: str) -> None:
 @contextmanager
 def inside_tool(request: Any):
     """What a tool sets off (another agent, a workflow) wasn't typed by a person."""
-    with action_policy.origin_scope(action_policy.AUTONOMOUS), turn_messages(getattr(request, "state", None)):
+    with action_policy.caller_scope(), action_policy.origin_scope(action_policy.AUTONOMOUS), turn_messages(getattr(request, "state", None)):
         yield
 
 

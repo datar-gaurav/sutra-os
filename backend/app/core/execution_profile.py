@@ -359,26 +359,43 @@ def capability_granted(agent_config: dict[str, Any], capability: str) -> bool:
     return True
 
 
+# What a spoken request may add, and only when the person's words were a request about the Mac
+# (``desktop_request``). Neither is a read-only tool, so the general voice allowlist stays as it was.
+# ``desktop_dry_run`` only asks the Mac what it would do. ``desktop_act`` can do nothing without a
+# Touch ID signature over exactly its steps (app/core/desktop.py), which speech can't give.
+VOICE_DESKTOP_TOOLS = frozenset({"desktop_dry_run", "desktop_act"})
+_desktop_turn: contextvars.ContextVar[bool] = contextvars.ContextVar("desktop_turn", default=False)
+
+
+def desktop_turn() -> bool:
+    """Whether this turn may call the two desktop tools in spite of its limits, so that it isn't told it can do nothing."""
+    return _desktop_turn.get()
+
+
 @contextmanager
-def tool_limit(allowlist: list[str] | None):
+def tool_limit(allowlist: list[str] | None, desktop: bool = False):
     """Let a block call only these tools, and of those only ones that just read.
 
-    None means no limit. An empty list means no tools at all.
+    None means no limit. An empty list means no tools at all. ``desktop``: also the two desktop tools,
+    for a spoken request that was marked as one, and only if the list names them.
     """
     if allowlist is None:
         yield
         return
     from app.core.read_only_tools import is_read_only
 
-    current, wanted = _tool_limit.get(), frozenset(t for t in allowlist if is_read_only(t))
+    current = _tool_limit.get()
+    wanted = frozenset(t for t in allowlist if is_read_only(t) or (desktop and t in VOICE_DESKTOP_TOOLS))
     token = _tool_limit.set(wanted if current is None else current & wanted)
+    marked = _desktop_turn.set(bool((wanted if current is None else current & wanted) & VOICE_DESKTOP_TOOLS))
     try:
         yield
     finally:
-        try:
-            _tool_limit.reset(token)
-        except ValueError:
-            pass  # an abandoned stream closed from another task
+        for var, t in ((_tool_limit, token), (_desktop_turn, marked)):
+            try:
+                var.reset(t)
+            except ValueError:
+                pass  # an abandoned stream closed from another task
 
 
 def tools_limited() -> bool:

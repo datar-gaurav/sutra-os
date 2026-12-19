@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import ChatRequest, ChatResponse
 from app.composed_agents.runner import run_once as composed_run_once
-from app.core import action_policy
+from app.core import action_policy, desktop
 from app.core.execution_profile import agent_is_private, allowed_tool_ids, profile_scope, tool_limit, turn_allowlist
 from app.core.model_choice import about_reply, first_choice
 from app.core.redact import redact, redact_text
@@ -58,6 +58,7 @@ async def chat_capabilities(agent_id: str, db: AsyncSession = Depends(get_db)):
         "private": agent_is_private(info) if info else None,
         "tools": tools,
         "voice_cloud_allowed": sys_settings.get("voice_cloud_allowed") is True,
+        "voice_desktop": desktop.enabled() and {"desktop_dry_run", "desktop_act"} <= set(tools),
     }
 
 

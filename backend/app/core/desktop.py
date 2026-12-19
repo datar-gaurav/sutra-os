@@ -114,6 +114,24 @@ class Answer(BaseModel):
 REAL_REQUESTS, REAL_DAYS = 20, 14  # before S8.3 can be proposed
 
 
+def voice_guidance(home: str | None) -> str:
+    """What a spoken request about the Mac is told. Its tools are only these two, and the person has finished speaking.
+
+    Speech approves nothing: ``desktop_act`` waits for Touch ID on the Mac, whatever is said aloud.
+    """
+    where = f" The user's home folder is {home}." if home else " The user's home folder isn't known, so ask for a complete path."
+    return (
+        "This spoken request may be about something on the user's Mac. You have desktop_dry_run (asks the Mac what would "
+        "happen; nothing is done) and desktop_act (opens a document in Preview; the user approves exactly those steps with "
+        "Touch ID on the Mac, and saying yes aloud approves nothing)." + where + " Rules: name the file by its complete path, "
+        "only from what the user said, such as a folder and a file name. If the user says 'this', 'the selected photo' or "
+        "anything else that doesn't name one file, or two files could be meant, do not guess and do not call a tool: ask "
+        "which file, by name and folder, in one short sentence. Call desktop_dry_run first; only if it says the step can be "
+        "done, call desktop_act with the same step. After desktop_act is asked, say in one sentence that the user has to "
+        "approve on the Mac with Touch ID. Say something was opened only if the tool answered that it was done. "
+        "Only Preview, opening a PDF or an image, is possible. Keep answers short, for speaking.")
+
+
 def enabled() -> bool:
     return settings.desktop_mode.strip().lower() in ("dry_run", "on")
 
@@ -207,7 +225,7 @@ async def act(user_id: str, agent_id: str, raw: Any, call: tuple[str, str]) -> s
         raise Refused("Leave out fields that are empty.")  # the Mac compares with what was approved
     if not {s["action"] for s in steps} <= NATIVE:
         raise Refused("Only opening a document, bringing an app forward and showing a file can be done. The rest isn't built.")
-    if action_policy.origin() == action_policy.AUTONOMOUS:
+    if action_policy.turn_origin() == action_policy.AUTONOMOUS:
         raise Refused("Without somebody asking for it, nothing is done on the desktop.")
     async with store.session() as db:
         approval = (await db.execute(select(ActionApproval).where(
@@ -233,7 +251,7 @@ async def ask(user_id: str, agent_id: str, raw: Any, approval: dict | None = Non
     if not is_private():
         raise Refused("Only a private agent can ask for something on the desktop.")
     steps, kind = check(raw)
-    if kind != LOOK and action_policy.origin() == action_policy.AUTONOMOUS:
+    if kind != LOOK and action_policy.turn_origin() == action_policy.AUTONOMOUS:
         raise Refused("Without somebody asking for it, only looking is possible.")
     async with store.session() as db:
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext("desktop:" + user_id))))

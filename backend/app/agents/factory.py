@@ -246,6 +246,9 @@ def build_executor_for_turn(
     supports_tools = (
         llm_registry.provider_supports_tools(provider) if provider else shell.supports_tools
     )
+    # A spoken request about the Mac (app/core/desktop.py) offers its two tools to a model whose provider is not
+    # marked for tools: with none, the model only says in words what it would do. Nothing else changes for it.
+    supports_tools = supports_tools or ep.desktop_turn()
 
     # Compose system prompt: base + skill bodies in attachment order
     if loaded_skills:

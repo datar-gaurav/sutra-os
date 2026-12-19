@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
-from app.core import action_approvals, action_policy, automations
+from app.core import action_approvals, action_policy, automations, desktop
 from app.core.agent_manager import agent_manager
 from app.core.execution_profile import (
     agent_is_private,
@@ -38,6 +38,12 @@ _POLL_SECONDS = 2.0
 _FLUSH_SECONDS = 0.1  # streamed text is stored at most this often
 _PURGE_EVERY_SECONDS = 3600.0
 _MAX_CRASHES = 3
+
+
+def _spoken_desktop(request: dict) -> bool:
+    """A request about the Mac, as the person spoke it. Checked again here, whatever the route let in."""
+    return (request.get("desktop_request") is True and request.get("input_mode") == "voice" and not request.get("tentative")
+            and not request.get("untrusted") and not request.get("background"))
 
 
 class Refused(Exception):
@@ -306,7 +312,8 @@ class RunExecutor:
                 (background_scope() if run.background else nullcontext()), voice, profile_scope(private), \
                 (capability_limit(limit) if limit is not None else nullcontext()), \
                 tool_limit([] if request.get("tentative") else
-                           turn_allowlist(request.get("input_mode"), request.get("tool_allowlist"))):
+                           turn_allowlist(request.get("input_mode"), request.get("tool_allowlist")),
+                           desktop=_spoken_desktop(request)):
             message = await self._begin(run, turn)
             from app.core.browser_session_manager import current_conversation_id
 
@@ -356,9 +363,10 @@ class RunExecutor:
                 await conversation.save_request(_db, locked)
                 run.user_message_id, run.request = locked.user_message_id, locked.request
                 request = run.request
-        if request.get("notice"):
-            return f"[System: {request['notice']}]\n\n{request['message']}"
-        return request["message"]
+        note = [request["notice"]] if request.get("notice") else []
+        if _spoken_desktop(request):
+            note.append(desktop.voice_guidance(request.get("desktop_home")))
+        return "".join(f"[System: {n}]\n\n" for n in note) + request["message"]
 
     async def _switches_project(self, run: AgentRun) -> bool:
         from app.core.project_memory_service import detect_project_switch, get_active_project
