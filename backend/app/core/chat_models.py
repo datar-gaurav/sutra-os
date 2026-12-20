@@ -96,7 +96,8 @@ class _GuardedChat:
 
     def _attempts(self, kwargs: dict[str, Any], stop: list[str] | None):
         """(mode, kwargs) for the first try, then for the retry after an empty answer."""
-        mode = thinking.mode_for(self._model_name(), bool(kwargs.get("tools")))
+        # A short, structured answer (a router's one-word pick) can ask for no thinking from the first try.
+        mode = self.thinking_override or thinking.mode_for(self._model_name(), bool(kwargs.get("tools")))
         yield mode, self._with_thinking(kwargs, mode)
         # Either thinking used up the tokens or the server won't stop it: do both.
         thinking.count(self._model_name(), "empty_retried")
@@ -163,6 +164,7 @@ class SutraChatOpenAI(_GuardedChat, ChatOpenAI):
     """ChatOpenAI for an OpenAI-compatible server."""
 
     thinking_control: str = "none"
+    thinking_override: str | None = None
 
     def _with_thinking(self, kwargs, mode):
         if mode == "default" or self.thinking_control != "chat_template_kwargs":
@@ -195,6 +197,7 @@ class SutraChatOllama(_GuardedChat, ChatOllama):
     """ChatOllama with the same guards."""
 
     thinking_control: str = "ollama"
+    thinking_override: str | None = None
 
     def _with_thinking(self, kwargs, mode):
         if mode == "default" or self.thinking_control == "none":

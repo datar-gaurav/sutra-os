@@ -230,8 +230,12 @@ class VoiceIntentRouter:
 
             llm = llm_registry.get_chat_model(
                 provider=settings.voice_intent_provider, model=settings.voice_intent_model,
-                temperature=0.0, max_tokens=12, streaming=False, patient=False,
+                temperature=0.0, max_tokens=24, streaming=False, patient=False,
             )
+            # A one-word pick must not spend its few tokens on reasoning: with thinking on, the first try came back
+            # empty every time and the retry (thinking off) cost a second round trip.
+            if hasattr(llm, "thinking_override"):
+                llm.thinking_override = "off"
             # The fuller wording. A shorter prompt was tried (about 100 tokens against about 330): it cut the wait to about a second but
             # the model then answered "none" to most real questions, so the fuller one stays.
             fixed = "\n".join(f"- {i}: {MEANING[i]}" for i in INTENTS)

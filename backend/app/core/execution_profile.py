@@ -302,12 +302,22 @@ DEFAULT_PRIVATE_CAPABILITIES: dict[str, bool] = {
     "external_network": False,
     "desktop_control": False,   # shell, file writes, clipboard, notifications
     "mac_apps": False,          # asking Powerdial's Mac app about steps in Mac apps (app/core/desktop.py)
+    # Read-only answers from this Mac's own apps through local bridges: Cadence (tasks, goals, brief, agenda) and
+    # Apple Mail (sender, subject, time, body). The words stay on this Mac, so a private agent may hold it; it is off
+    # unless the agent is given it (app/tools/personal_tools.py).
+    "personal_read": False,
 }
 CAPABILITIES = frozenset(DEFAULT_PRIVATE_CAPABILITIES)
 
 _TOOL_CAPABILITY: dict[str, str] = {
     "desktop_dry_run": "mac_apps",
     "desktop_act": "mac_apps",
+    **dict.fromkeys(
+        ["cadence_brief", "cadence_tasks", "cadence_goals", "cadence_agenda", "cadence_review", "mail_recent", "mail_read_message"],
+        "personal_read",
+    ),
+    "list_agents": "local_search",
+    "recent_activity": "local_search",
     **dict.fromkeys(["search_memory"], "memory_read"),
     **dict.fromkeys(["save_memory", "memory_update", "memory_forget", "memory_promote"], "memory_write"),
     **dict.fromkeys(

@@ -5,6 +5,9 @@ Everything not listed counts as having effects. MCP servers can label their own
 tools read-only, but a wrong label would let an action through, so those labels
 are ignored; name the tool in READ_ONLY_TOOLS instead.
 
+mail_recent and mail_read_message read Apple Mail through the Smart Organizer bridge and change nothing (unlike
+read_emails, which fetches over IMAP).
+
 read_emails is left out on purpose: fetching marks mail as read, so a repeat that
 asks for unread mail would miss it.
 """
@@ -19,6 +22,8 @@ READ_ONLY = frozenset({
     "linear_list_issues", "jira_search_issues", "slack_list_channels", "gitlab_list_issues",
     "github_list_issues", "github_get_file", "github_search_code", "gdrive_search_files", "gdrive_read_file",
     "gdrive_list_folder", "gcal_list_events", "read_review",
+    "cadence_brief", "cadence_tasks", "cadence_goals", "cadence_agenda", "cadence_review", "mail_recent", "mail_read_message",
+    "list_agents", "recent_activity",
 })
 
 

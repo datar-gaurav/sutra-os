@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     google_dev_api_mode: str = "N"
 
     # Google OAuth 2.0 (for Gmail Integration)
+    cadence_bridge_url: str = ""
+    cadence_bridge_token: str = ""
     google_client_id: str = ""
     google_client_secret: str = ""
 
@@ -285,6 +287,8 @@ class Settings(BaseSettings):
     signal_key_cadence: str = ""            # at least 32 characters, the same for scripts/cadence_signals.py
     # Meaning-based routing of spoken task questions (see app/core/voice_intent.py): off | shadow | on.
     voice_intent_mode: str = "off"
+    # Intents the Mac answers itself but that need data it lacks right now (comma list); such a question goes to the Voice agent, which has the tools.
+    voice_intent_exclude: str = ""
     voice_intent_high: float = 0.91
     voice_intent_margin: float = 0.0
     voice_intent_low: float = 0.60

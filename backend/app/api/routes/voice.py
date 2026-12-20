@@ -172,6 +172,9 @@ async def route_intent(req: IntentRequest):
     known = req.matcher not in (None, "", "none")  # the matcher already answered: only compare, no model tier
     shadow = (mode == "shadow" or req.defer) and not req.evaluate
     d = await voice_intent_router.route(req.text, use_llm=req.llm and not shadow and not known)
+    skipped = {i.strip() for i in settings.voice_intent_exclude.split(",") if i.strip()}
+    if skipped and (d.intent in skipped or skipped & set(d.options or [])):
+        d.intent, d.options, d.tier = None, [], "general"  # the Voice agent answers it, with its tools
     if d.tier == "unsure" and shadow and not known and req.llm:
         ticket = deferred_model_tier.start(req.text, d)
         return _answer(mode, d, {"ticket": ticket} if ticket else None)
