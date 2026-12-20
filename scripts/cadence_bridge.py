@@ -99,9 +99,27 @@ def calendar_agenda() -> dict:
             "timezone": str(now.tzinfo), "meetings": meetings}
 
 
+def _local_agenda(cadence: dict) -> dict:
+    """Cadence's agenda with local times, so a model never has to convert from UTC."""
+    now = datetime.now().astimezone()
+    meetings = []
+    for m in cadence.get("meetings", []):
+        start = datetime.fromisoformat(m["start"].replace("Z", "+00:00")).astimezone()
+        end = datetime.fromisoformat(m["end"].replace("Z", "+00:00")).astimezone()
+        if end <= now.replace(hour=0, minute=0, second=0, microsecond=0):
+            continue
+        meetings.append({"day": "today" if start.date() <= now.date() else "tomorrow", "title": m["title"],
+                         "start": start.strftime("%H:%M"), "end": end.strftime("%H:%M"), "allDay": m.get("allDay", False),
+                         "availability": m.get("availability"), "_sort": start.isoformat()})
+    meetings.sort(key=lambda m: m["_sort"])
+    for m in meetings:
+        m.pop("_sort")
+    return {"available": True, "source": "Cadence", "now": now.strftime("%A %H:%M"), "timezone": str(now.tzinfo), "meetings": meetings}
+
+
 def agenda() -> dict:
     cadence = call("read_agenda")
-    return cadence if cadence.get("available") else calendar_agenda()
+    return _local_agenda(cadence) if cadence.get("available") else calendar_agenda()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
