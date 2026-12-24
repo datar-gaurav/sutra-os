@@ -12,7 +12,7 @@ from enum import Enum as PyEnum
 from sqlalchemy import Boolean, DateTime, Enum, Float, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, TimestampMixin, generate_uuid
+from app.models.base import Base, PrivateMixin, TimestampMixin, generate_uuid
 
 
 class MemoryType(str, PyEnum):
@@ -27,7 +27,7 @@ class MemoryTier(str, PyEnum):
     archival = "archival"  # Long-term storage — compressed, infrequently accessed
 
 
-class Memory(Base, TimestampMixin):
+class Memory(Base, TimestampMixin, PrivateMixin):
     """Persistent memory for agents. agent_id=None means shared org-wide memory."""
 
     __tablename__ = "memories"
@@ -54,9 +54,12 @@ class Memory(Base, TimestampMixin):
     source: Mapped[str] = mapped_column(
         String(20), default="auto", nullable=False
     )  # auto, agent, user, consolidation
+    conversation_id: Mapped[str | None] = mapped_column(String, nullable=True)  # where it was said, if known
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     deleted_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
     consolidated_from: Mapped[list | None] = mapped_column(JSON, nullable=True)  # List of memory IDs
+    # Set only by the user. Always in context; maintenance and agents can't change it.
+    is_critical: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     ttl_days: Mapped[int | None] = mapped_column(Integer, nullable=True)  # NULL = never expires
 
     # ── Project-scoped memory (Phase: Project Memory) ─────────────────────────

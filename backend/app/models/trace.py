@@ -5,10 +5,10 @@ from datetime import datetime
 from sqlalchemy import Boolean, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, generate_uuid
+from app.models.base import Base, PrivateMixin, generate_uuid
 
 
-class ExecutionTrace(Base):
+class ExecutionTrace(Base, PrivateMixin):
     """
     Stores one record per agent invocation (sync or streaming).
     Captures input, output, tool calls, token counts, and latency.

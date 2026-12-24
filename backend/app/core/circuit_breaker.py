@@ -4,6 +4,8 @@ import logging
 import time
 from dataclasses import dataclass, field
 
+from app.core.turn_run import UnsafeToRetry
+
 logger = logging.getLogger(__name__)
 
 
@@ -62,7 +64,9 @@ class CircuitBreaker:
             result = await func(*args, **kwargs)
             self._on_success()
             return result
-        except Exception as e:
+        except UnsafeToRetry:
+            raise  # the turn stopped (to ask for approval, say); the service didn't fail
+        except Exception:
             self._on_failure()
             raise
 

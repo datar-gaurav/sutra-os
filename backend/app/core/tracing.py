@@ -12,6 +12,7 @@ Wire-up:
 
 import contextlib
 import logging
+import os
 from typing import Any
 
 from app.config import settings
@@ -32,6 +33,8 @@ def init_tracing() -> None:
         logger.info("MLflow tracing disabled (MLFLOW_ENABLED=false)")
         return
 
+    # MLflow reports its own use to its maker from a thread of its own, where no profile applies. It reads this on import.
+    os.environ["MLFLOW_DISABLE_TELEMETRY"] = "true"
     try:
         import mlflow
         mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
@@ -67,11 +70,24 @@ def span(name: str, **attributes: Any):
         yield None
         return
     try:
-        with _mlflow.start_span(name=name, attributes=_clean(attributes)) as s:
-            yield s
+        opened = _mlflow.start_span(name=name, attributes=_clean(attributes))
+        s = opened.__enter__()
     except Exception as e:
         logger.debug(f"span({name}) failed: {e}")
         yield None
+        return
+    # What fails inside the span is the caller's and goes on unchanged; only tracing may fail quietly.
+    failed: tuple = (None, None, None)
+    try:
+        yield s
+    except BaseException as e:
+        failed = (type(e), e, e.__traceback__)
+        raise
+    finally:
+        try:
+            opened.__exit__(*failed)
+        except Exception as e:
+            logger.debug(f"span({name}) failed to end: {e}")
 
 
 def set_attrs(span_obj: Any, **attributes: Any) -> None:

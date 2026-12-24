@@ -19,6 +19,18 @@ def encrypt_secret(plaintext: str) -> str:
     return _get_fernet().encrypt(plaintext.encode()).decode()
 
 
+def seal(data: bytes) -> bytes:
+    """For content that must be kept exactly, so it can't be redacted."""
+    return _get_fernet().encrypt(data)
+
+
+def unseal(data: bytes) -> bytes:
+    try:
+        return _get_fernet().decrypt(data)
+    except InvalidToken as exc:
+        raise ValueError("Failed to decrypt — key mismatch or corrupted data") from exc
+
+
 def decrypt_secret(ciphertext: str) -> str:
     """Decrypt a Fernet ciphertext. Returns plaintext."""
     if not ciphertext:

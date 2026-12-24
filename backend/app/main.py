@@ -10,10 +10,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
+from app.core.execution_profile import PrivacyViolation
 from app.api.routes import agents, auth, chat, llms, memory, system, tools, workflows, jobs, mcp_servers, monitor
-from app.api.routes import approvals, audit, councils, discussions, traces, tasks, roles, teams
+from app.api.routes import action_approvals, approvals, audit, authorization, councils, discussions, traces, tasks, roles, teams
 from app.api.routes import goals, triggers, financials
+from app.api.routes import automations as automations_routes
 from app.api.routes import batch_jobs as batch_jobs_routes
+from app.api.routes import activity as activity_routes
+from app.api.routes import assistant as assistant_routes
+from app.api.routes import desktop as desktop_routes
+from app.api.routes import proactive as proactive_routes
+from app.api.routes import reviews as reviews_routes
 from app.api.routes import knowledge
 from app.api.routes import agent_templates
 from app.api.routes import analytics as analytics_routes
@@ -38,6 +45,7 @@ from app.api.routes import job_discovery as job_discovery_routes
 from app.api.routes import voice as voice_routes
 from app.api.routes import composed_agents as composed_agents_routes
 from app.api.routes import smart_organizer as smart_organizer_routes
+from app.api.routes import runs as runs_routes
 from app.api.websocket import websocket_endpoint
 from app.config import settings
 from app.core.logging_config import configure_logging
@@ -51,6 +59,8 @@ from app.models.base import Base
 import app.models.audit   # ensure AuditLog table is registered  # noqa: F401
 import app.models.job  # ensure Job table is registered with Base.metadata  # noqa: F401
 import app.models.mcp_server  # ensure MCPServer table is registered  # noqa: F401
+import app.models.action_approval  # ensure action approval tables are registered  # noqa: F401
+import app.models.agent_run  # ensure durable run tables are registered  # noqa: F401
 import app.models.trace   # ensure ExecutionTrace table is registered  # noqa: F401
 import app.models.user  # ensure User table is registered  # noqa: F401
 import app.models.memory  # ensure Memory table is registered  # noqa: F401
@@ -107,12 +117,12 @@ async def lifespan(app: FastAPI):
     # Security startup checks (strict=True in production)
     run_startup_checks(strict=not settings.debug)
 
-    # MLflow tracing — failure-isolated, no-ops if MLFLOW_ENABLED=false or unreachable
-    try:
-        from app.core.tracing import init_tracing
-        init_tracing()
-    except Exception as e:
-        logger.warning(f"Tracing init wrapper failed: {e}")
+    # Backstop for the private_local profile: refuse outbound requests
+    from app.core import deployment
+    from app.core.execution_profile import PRIVATE_LOCAL, install_network_guard, is_private, lock_deployment
+    install_network_guard()
+    if deployment.configured() == PRIVATE_LOCAL:
+        lock_deployment()
 
     # Create database tables (dev mode — use Alembic migrations in production)
     async with engine.begin() as conn:
@@ -139,6 +149,19 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"System settings load skipped: {e}")
 
+    # Deliberately not caught: a private deployment without working protection doesn't start.
+    # Nothing that may contact another machine comes before this.
+    from app.db.session import async_session_factory
+    async with async_session_factory() as db:
+        await deployment.establish(db)
+
+    # MLflow tracing — failure-isolated, no-ops if MLFLOW_ENABLED=false or unreachable
+    try:
+        from app.core.tracing import init_tracing
+        init_tracing()
+    except Exception as e:
+        logger.warning(f"Tracing init wrapper failed: {e}")
+
     # Start APScheduler
     logger.info("⏰ Starting APScheduler...")
     start_scheduler()
@@ -157,6 +180,7 @@ async def lifespan(app: FastAPI):
     # Restore env vars from DB into os.environ (lost across restarts)
     try:
         import os as _os
+        from app.core.redact import know
         from app.core.vault import decrypt_secret
         from app.db.session import async_session_factory
         from app.models.env_var import EnvVar
@@ -166,7 +190,9 @@ async def lifespan(app: FastAPI):
             for row in result.scalars().all():
                 if row.is_secret:
                     try:
-                        _os.environ.setdefault(row.key, decrypt_secret(row.value))
+                        value = decrypt_secret(row.value)
+                        know(value)
+                        _os.environ.setdefault(row.key, value)
                     except Exception:
                         pass
                 else:
@@ -177,27 +203,12 @@ async def lifespan(app: FastAPI):
 
     # Load LLM providers from DB into registry (needed before agents are restored)
     try:
-        from app.core.llm_registry import llm_registry
         from app.core.vault import decrypt_secret
+        from app.core.provider_sync import load_providers
         from app.db.session import async_session_factory
-        from app.models.llm_provider import LLMProvider
-        from sqlalchemy import select as sa_select
+
         async with async_session_factory() as db:
-            result = await db.execute(sa_select(LLMProvider).where(LLMProvider.is_enabled == True))  # noqa: E712
-            for p in result.scalars().all():
-                api_key = ""
-                if p.api_key_encrypted:
-                    try:
-                        api_key = decrypt_secret(p.api_key_encrypted)
-                    except Exception:
-                        pass
-                llm_registry.register_provider(
-                    name=p.provider_type,
-                    provider_type=p.provider_type,
-                    api_key=api_key,
-                    base_url=p.base_url or "",
-                    supports_tool_calling=p.supports_tool_calling,
-                )
+            await load_providers(db)
         logger.info("✅ LLM providers loaded into registry.")
     except Exception as e:
         logger.warning(f"LLM provider registry load skipped: {e}")
@@ -334,7 +345,7 @@ async def lifespan(app: FastAPI):
                         "You are Forge, an autonomous software engineer built into Sutra.\n"
                         "When a user asks you to implement a feature:\n"
                         "1. Call forge_start with the repo_url, description, and optionally llm_provider/llm_model\n"
-                        "   (default: groq/qwen/qwen3-32b)\n"
+                        "   (default: groq/qwen/qwen3.8-27b)\n"
                         "2. Wait for plan approval from the user\n"
                         "3. After plan approval, call forge_execute_plan (this also runs tests)\n"
                         "4. Call forge_create_pr to commit, push, and open a PR\n"
@@ -342,7 +353,7 @@ async def lifespan(app: FastAPI):
                         "Always keep the user informed of progress. Ask for repo if not provided."
                     ),
                     llm_provider="groq",
-                    llm_model="qwen/qwen3-32b",
+                    llm_model="qwen/qwen3.8-27b",
                     temperature=0.2,
                     max_tokens=4096,
                     enabled_tools=[
@@ -361,7 +372,7 @@ async def lifespan(app: FastAPI):
                     "You are Forge, an autonomous software engineer built into Sutra.\n"
                     "When a user asks you to implement a feature:\n"
                     "1. Call forge_start with the repo_url, description, and optionally llm_provider/llm_model\n"
-                    "   (default: groq/qwen/qwen3-32b)\n"
+                    "   (default: groq/qwen/qwen3.8-27b)\n"
                     "2. Wait for plan approval from the user\n"
                     "3. After plan approval, call forge_execute_plan (this also runs tests)\n"
                     "4. Call forge_create_pr to commit, push, and open a PR\n"
@@ -427,7 +438,7 @@ async def lifespan(app: FastAPI):
                     description="Self-improving platform agent. Analyzes errors, performance, and competitors daily.",
                     system_prompt=evolve_prompt,
                     llm_provider="groq",
-                    llm_model="qwen/qwen3-32b",
+                    llm_model="qwen/qwen3.8-27b",
                     temperature=0.3,
                     max_tokens=4096,
                     enabled_tools=evolve_tools,
@@ -481,7 +492,7 @@ async def lifespan(app: FastAPI):
                     description="Expert email triage assistant. Prioritizes unread messages, handles junk/unsubscribes, and drafts responses via Telegram.",
                     system_prompt=ink_prompt,
                     llm_provider="groq",
-                    llm_model="qwen/qwen3-32b",
+                    llm_model="qwen/qwen3.8-27b",
                     temperature=0.2,
                     max_tokens=4096,
                     enabled_tools=ink_tools,
@@ -493,7 +504,7 @@ async def lifespan(app: FastAPI):
             else:
                 existing_ink.description = "Expert email triage assistant. Prioritizes unread messages, handles junk/unsubscribes, and drafts responses via Telegram."
                 existing_ink.system_prompt = ink_prompt
-                existing_ink.enabled_tools = ink_tools
+                # Its tools stay as saved: tools added by the user (Smart Organizer) must survive a restart.
                 await db.commit()
         logger.info("✅ Ink agent seeded.")
     except Exception as e:
@@ -534,7 +545,7 @@ async def lifespan(app: FastAPI):
                     description="Expert daily planner. Schedules tasks in Google Calendar based on priority, handles recurring events, and sends Telegram summaries.",
                     system_prompt=flux_prompt,
                     llm_provider="groq",
-                    llm_model="qwen/qwen3-32b",
+                    llm_model="qwen/qwen3.8-27b",
                     temperature=0.2,
                     max_tokens=4096,
                     enabled_tools=flux_tools,
@@ -691,25 +702,14 @@ async def lifespan(app: FastAPI):
         from app.models.rate_limit import ModelRateLimit
         from sqlalchemy import select
 
+        # What Groq itself reports for the free tier (December 2026). Only a starting point: Settings decide.
         GROQ_RATE_LIMITS = [
-            {"model": "allam-2-7b",                                  "requests_per_minute": 30, "requests_per_day": 7000,  "tokens_per_minute": 6000,  "tokens_per_day": 500000},
-            {"model": "canopylabs/orpheus-arabic-saudi",             "requests_per_minute": 10, "requests_per_day": 100,   "tokens_per_minute": 1200,  "tokens_per_day": 3600},
-            {"model": "canopylabs/orpheus-v1-english",               "requests_per_minute": 10, "requests_per_day": 100,   "tokens_per_minute": 1200,  "tokens_per_day": 3600},
-            {"model": "groq/compound",                               "requests_per_minute": 30, "requests_per_day": 250,   "tokens_per_minute": 70000, "tokens_per_day": None},
-            {"model": "groq/compound-mini",                          "requests_per_minute": 30, "requests_per_day": 250,   "tokens_per_minute": 70000, "tokens_per_day": None},
-            {"model": "llama-3.1-8b-instant",                        "requests_per_minute": 30, "requests_per_day": 14400, "tokens_per_minute": 6000,  "tokens_per_day": 500000},
-            {"model": "llama-3.3-70b-versatile",                     "requests_per_minute": 30, "requests_per_day": 1000,  "tokens_per_minute": 12000, "tokens_per_day": 100000},
-            {"model": "meta-llama/llama-4-scout-17b-16e-instruct",   "requests_per_minute": 30, "requests_per_day": 1000,  "tokens_per_minute": 30000, "tokens_per_day": 500000},
-            {"model": "meta-llama/llama-prompt-guard-2-22m",         "requests_per_minute": 30, "requests_per_day": 14400, "tokens_per_minute": 15000, "tokens_per_day": 500000},
-            {"model": "meta-llama/llama-prompt-guard-2-86m",         "requests_per_minute": 30, "requests_per_day": 14400, "tokens_per_minute": 15000, "tokens_per_day": 500000},
-            {"model": "moonshotai/kimi-k2-instruct",                 "requests_per_minute": 60, "requests_per_day": 1000,  "tokens_per_minute": 10000, "tokens_per_day": 300000},
-            {"model": "moonshotai/kimi-k2-instruct-0905",            "requests_per_minute": 60, "requests_per_day": 1000,  "tokens_per_minute": 10000, "tokens_per_day": 300000},
-            {"model": "openai/gpt-oss-120b",                        "requests_per_minute": 30, "requests_per_day": 1000,  "tokens_per_minute": 8000,  "tokens_per_day": 200000},
-            {"model": "openai/gpt-oss-20b",                         "requests_per_minute": 30, "requests_per_day": 1000,  "tokens_per_minute": 8000,  "tokens_per_day": 200000},
-            {"model": "openai/gpt-oss-safeguard-20b",               "requests_per_minute": 30, "requests_per_day": 1000,  "tokens_per_minute": 8000,  "tokens_per_day": 200000},
-            {"model": "qwen/qwen3-32b",                             "requests_per_minute": 60, "requests_per_day": 1000,  "tokens_per_minute": 6000,  "tokens_per_day": 500000},
-            {"model": "whisper-large-v3",                            "requests_per_minute": 20, "requests_per_day": 2000,  "tokens_per_minute": None,  "tokens_per_day": None},
-            {"model": "whisper-large-v3-turbo",                      "requests_per_minute": 20, "requests_per_day": 2000,  "tokens_per_minute": None,  "tokens_per_day": None},
+            {"model": "qwen/qwen3.8-27b",             "requests_per_minute": 30, "requests_per_day": 100,  "tokens_per_minute": 7000, "tokens_per_day": None},
+            {"model": "openai/gpt-oss-120b",          "requests_per_minute": 30, "requests_per_day": 100,  "tokens_per_minute": 8000, "tokens_per_day": 200000},
+            {"model": "openai/gpt-oss-20b",           "requests_per_minute": 30, "requests_per_day": 100,  "tokens_per_minute": 8000, "tokens_per_day": 200000},
+            {"model": "openai/gpt-oss-safeguard-20b", "requests_per_minute": 30, "requests_per_day": 100,  "tokens_per_minute": 8000, "tokens_per_day": 200000},
+            {"model": "whisper-large-v3",             "requests_per_minute": 20, "requests_per_day": 2000, "tokens_per_minute": None, "tokens_per_day": None},
+            {"model": "whisper-large-v3-turbo",       "requests_per_minute": 20, "requests_per_day": 2000, "tokens_per_minute": None, "tokens_per_day": None},
         ]
 
         async with async_session_factory() as db:
@@ -720,13 +720,7 @@ async def lifespan(app: FastAPI):
                         ModelRateLimit.model == rl_data["model"],
                     )
                 )
-                existing = result.scalars().first()
-                if existing:
-                    existing.requests_per_minute = rl_data["requests_per_minute"]
-                    existing.requests_per_day = rl_data["requests_per_day"]
-                    existing.tokens_per_minute = rl_data["tokens_per_minute"]
-                    existing.tokens_per_day = rl_data["tokens_per_day"]
-                else:
+                if not result.scalars().first():  # a changed limit stays changed
                     db.add(ModelRateLimit(provider="groq", **rl_data))
             await db.commit()
         logger.info(f"✅ Groq rate limits seeded ({len(GROQ_RATE_LIMITS)} models).")
@@ -794,37 +788,83 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Failed to seed Google rate limits: {e}")
 
+    # Meaning-based voice routing: build its example bank before a spoken question needs it (shadow or on only).
+    from app.config import settings as _s
+
+    if _s.voice_intent_mode in ("shadow", "on"):
+        from app.core.voice_intent import voice_intent_router
+
+        asyncio.create_task(voice_intent_router.warm())
+
     # Start Slack bot in background (if configured)
     slack_task = None
+    chat_bots = not is_private()
+    if not chat_bots:
+        logger.info("Private Local: Slack, WhatsApp and Telegram are not started.")
     try:
-        from app.integrations.slack_bot import start_slack_bot
-        slack_task = asyncio.create_task(start_slack_bot())
-        logger.info("🔌 Slack bot task scheduled.")
+        if chat_bots:
+            from app.integrations.slack_bot import start_slack_bot
+            slack_task = asyncio.create_task(start_slack_bot())
+            logger.info("🔌 Slack bot task scheduled.")
     except Exception as e:
         logger.warning(f"Slack bot not started: {e}")
 
     # Start WhatsApp bot (if configured)
     try:
-        from app.integrations.whatsapp_bot import setup_whatsapp
-        wa = setup_whatsapp(app)
-        if wa:
-            logger.info("📱 WhatsApp webhook routes registered.")
+        if chat_bots:
+            from app.integrations.whatsapp_bot import setup_whatsapp
+            if setup_whatsapp(app):
+                logger.info("📱 WhatsApp webhook routes registered.")
     except Exception as e:
         logger.warning(f"WhatsApp bot not started: {e}")
 
     # Start Telegram bot (if configured)
     telegram_task = None
     try:
-        from app.integrations.telegram_bot import start_telegram_bot
-        telegram_task = asyncio.create_task(start_telegram_bot())
-        logger.info("🛰️ Telegram bot task scheduled.")
+        if chat_bots:
+            from app.integrations.telegram_bot import start_telegram_bot
+            telegram_task = asyncio.create_task(start_telegram_bot())
+            logger.info("🛰️ Telegram bot task scheduled.")
     except Exception as e:
         logger.warning(f"Telegram bot not started: {e}")
+
+    # Start the background job queue (memory extraction, local embeddings)
+    try:
+        from app.core.job_runner import job_runner
+        from app.core.memory_extraction import queue_missing_embeddings
+        from app.db.session import async_session_factory
+        async with async_session_factory() as db:
+            await queue_missing_embeddings(db)
+        await job_runner.start()
+        logger.info("✅ Background job runner started.")
+    except Exception as e:
+        logger.warning(f"Background job runner not started: {e}")
+
+    # Automations need these; RUNS_API_ENABLED only offers runs to other programs as well.
+    from app.core import automations
+    from app.core.runs.executor import run_executor
+    await run_executor.start()
+    await automations.executor.start()
+    logger.info("✅ Durable run executor started.")
 
     yield
 
     # Shutdown
     logger.info("🛑 Shutting down Sutra...")
+
+    try:
+        from app.core import automations
+        from app.core.runs.executor import run_executor
+        await automations.executor.stop()
+        await run_executor.stop()  # unfinished runs go back to the queue
+    except Exception as e:
+        logger.warning(f"Run executor did not stop cleanly: {e}")
+
+    try:
+        from app.core.job_runner import job_runner
+        await job_runner.stop()
+    except Exception as e:
+        logger.warning(f"Background job runner did not stop cleanly: {e}")
 
     # Stop watchdog
     try:
@@ -843,6 +883,9 @@ async def lifespan(app: FastAPI):
     if scheduler.running:
         scheduler.shutdown()
         logger.info("✅ APScheduler shut down.")
+
+    from app.core import gate_stats
+    await gate_stats.flush()
 
     # Close browser sessions
     try:
@@ -869,6 +912,12 @@ app = FastAPI(
 # Attach rate limiter to app state
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(PrivacyViolation)
+async def _privacy_violation_handler(request: Request, exc: PrivacyViolation) -> JSONResponse:
+    """The private_local profile refused the request: a policy answer, not a server error."""
+    return JSONResponse(status_code=403, content={"detail": str(exc)})
 
 
 # ── Global unhandled exception handler ───────────────────────────────────────
@@ -920,7 +969,16 @@ app.include_router(agents.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(llms.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(tools.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(chat.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(runs_routes.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(workflows.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(automations_routes.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(assistant_routes.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(activity_routes.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(desktop_routes.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(proactive_routes.source_router, prefix="/api")  # has its own key
+app.include_router(proactive_routes.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(reviews_routes.worker_router, prefix="/api")  # has its own key
+app.include_router(reviews_routes.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(jobs.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(batch_jobs_routes.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(mcp_servers.router, prefix="/api", dependencies=_auth_dep)
@@ -931,6 +989,8 @@ app.include_router(audit.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(tasks.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(discussions.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(councils.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(action_approvals.router, prefix="/api", dependencies=_auth_dep)
+app.include_router(authorization.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(approvals.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(roles.router, prefix="/api", dependencies=_auth_dep)
 app.include_router(teams.router, prefix="/api", dependencies=_auth_dep)

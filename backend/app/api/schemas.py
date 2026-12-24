@@ -1,6 +1,7 @@
 """Pydantic schemas for API request/response validation."""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import AnyHttpUrl, BaseModel, EmailStr, Field, field_validator
 
@@ -66,6 +67,7 @@ class MemoryCreate(BaseModel):
     type: MemoryType = MemoryType.fact
     importance_score: float = Field(0.5, ge=0.0, le=1.0)
     tier: str = "recall"  # core, recall, archival
+    is_critical: bool = False  # always in context, never deleted automatically
 
 class MemoryResponse(BaseModel):
     id: str
@@ -79,7 +81,9 @@ class MemoryResponse(BaseModel):
     tier: str = "recall"
     decay_score: float = 1.0
     source: str = "auto"
+    conversation_id: str | None = None
     is_deleted: bool = False
+    is_critical: bool = False
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -112,6 +116,9 @@ class ModelRateLimitCreate(BaseModel):
     requests_per_day: int | None = None
     tokens_per_minute: int | None = None
     tokens_per_day: int | None = None
+    max_output_tokens: int | None = Field(None, ge=1)
+    input_tokens_per_minute: int | None = None
+    output_tokens_per_minute: int | None = None
     refresh_interval_hours: int = 24
 
 class ModelRateLimitUpdate(BaseModel):
@@ -120,6 +127,9 @@ class ModelRateLimitUpdate(BaseModel):
     requests_per_day: int | None = None
     tokens_per_minute: int | None = None
     tokens_per_day: int | None = None
+    max_output_tokens: int | None = Field(None, ge=1)
+    input_tokens_per_minute: int | None = None
+    output_tokens_per_minute: int | None = None
     refresh_interval_hours: int | None = None
 
 class ModelRateLimitResponse(BaseModel):
@@ -131,6 +141,9 @@ class ModelRateLimitResponse(BaseModel):
     requests_per_day: int | None
     tokens_per_minute: int | None
     tokens_per_day: int | None
+    max_output_tokens: int | None = None
+    input_tokens_per_minute: int | None = None
+    output_tokens_per_minute: int | None = None
     refresh_interval_hours: int
     created_at: datetime
     updated_at: datetime
@@ -182,6 +195,15 @@ class LLMPurposeResponse(BaseModel):
 
 # ─── Agent Schemas ────────────────────────────────────────────────────────────
 
+def _validate_capabilities(value: dict[str, bool] | None) -> dict[str, bool] | None:
+    from app.core.execution_profile import CAPABILITIES
+
+    unknown = set(value or {}) - CAPABILITIES
+    if unknown:
+        raise ValueError(f"Unknown capabilities: {', '.join(sorted(unknown))}")
+    return value
+
+
 class AgentCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     description: str | None = None
@@ -208,7 +230,13 @@ class AgentCreate(BaseModel):
     # Autonomy controls
     auto_approve_below: str | None = None  # null | "low" | "medium"
     max_tool_calls_per_run: int = 0  # 0 = unlimited
+    max_tokens_per_run: int = 0  # 0 = Settings' turn_token_budget
     max_tokens_per_day: int = 0  # 0 = unlimited
+    # Privacy
+    execution_profile: Literal["standard", "private_local"] = "standard"
+    capabilities: dict[str, bool] | None = None
+
+    _check_capabilities = field_validator("capabilities")(_validate_capabilities)
     # Voice
     voice_enabled: bool = False
     voice_id: str | None = None
@@ -269,7 +297,13 @@ class AgentUpdate(BaseModel):
     # Autonomy controls
     auto_approve_below: str | None = None
     max_tool_calls_per_run: int | None = None
+    max_tokens_per_run: int | None = None
     max_tokens_per_day: int | None = None
+    # Privacy
+    execution_profile: Literal["standard", "private_local"] | None = None
+    capabilities: dict[str, bool] | None = None
+
+    _check_capabilities = field_validator("capabilities")(_validate_capabilities)
     # Voice
     voice_enabled: bool | None = None
     voice_id: str | None = None
@@ -315,7 +349,11 @@ class AgentResponse(BaseModel):
     # Autonomy controls
     auto_approve_below: str | None = None
     max_tool_calls_per_run: int = 0
+    max_tokens_per_run: int = 0
     max_tokens_per_day: int = 0
+    # Privacy
+    execution_profile: str = "standard"
+    capabilities: dict[str, bool] | None = None
     # Voice
     voice_enabled: bool = False
     voice_id: str | None = None
@@ -393,6 +431,7 @@ class LLMProviderCreate(BaseModel):
     api_key: str | None = None  # Plain key — encrypted before storage
     is_default: bool = False
     supports_tool_calling: bool = True
+    context_window: int | None = Field(None, ge=512)
 
 
 class LLMProviderUpdate(BaseModel):
@@ -402,6 +441,7 @@ class LLMProviderUpdate(BaseModel):
     is_enabled: bool | None = None
     is_default: bool | None = None
     supports_tool_calling: bool | None = None
+    context_window: int | None = Field(None, ge=512)
 
 
 class LLMProviderResponse(BaseModel):
@@ -412,7 +452,9 @@ class LLMProviderResponse(BaseModel):
     is_enabled: bool
     is_default: bool
     supports_tool_calling: bool
+    context_window: int | None = None
     has_api_key: bool = False
+    health: dict | None = None  # last probe, if any
     created_at: datetime
     updated_at: datetime
 
@@ -424,8 +466,12 @@ class LLMProviderResponse(BaseModel):
 class ChatRequest(BaseModel):
     agent_id: str
     message: str
+    input_mode: Literal["text", "voice"] = "text"  # spoken turns skip model thinking by default
     conversation_id: str | None = None
     purpose_override_id: str | None = None
+    # Only these tools, and only if they just read. [] = no tools; None = the agent's own.
+    # Older versions ignore this field: check GET /chat/capabilities before relying on it.
+    tool_allowlist: list[str] | None = None
 
     @field_validator("message")
     @classmethod
@@ -554,6 +600,7 @@ class JobResponse(BaseModel):
     notify_telegram_chat_id: str | None
     last_run_at: datetime | None
     last_run_status: str | None
+    permission: str = "not_needed"  # or permitted, waiting, audited; see core/service_permissions.py
     created_at: datetime
     updated_at: datetime
 
@@ -1271,6 +1318,11 @@ class TaskDecomposeRequest(BaseModel):
 class ApiKeyCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     expires_in_days: int | None = Field(None, ge=1, le=365)
+    can_approve: bool = False  # for a screen on which a person decides, such as Powerdial
+
+
+class ApiKeyUpdate(BaseModel):
+    can_approve: bool
 
 
 class ApiKeyResponse(BaseModel):
@@ -1278,6 +1330,7 @@ class ApiKeyResponse(BaseModel):
     name: str
     key_prefix: str
     is_active: bool
+    can_approve: bool = False
     last_used_at: datetime | None
     expires_at: datetime | None
     created_at: datetime

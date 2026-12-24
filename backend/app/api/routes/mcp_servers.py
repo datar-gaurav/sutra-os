@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import MCPServerCreate, MCPServerResponse, MCPServerUpdate
 from app.core.mcp_manager import mcp_manager
+from app.core.security import Caller, get_caller
 from app.db.session import get_db
 from app.models.mcp_server import MCPServer
 
@@ -14,6 +15,12 @@ router = APIRouter(prefix="/mcp-servers", tags=["MCP Servers"])
 
 # How long Start waits for the server to connect and list its tools.
 CONNECT_TIMEOUT_S = 10.0
+
+
+def _may_run_programs(caller: Caller, *transports: str) -> None:
+    """A stdio server is a program on this Mac with all of the user's rights, whatever its tools are called."""
+    if "stdio" in transports and caller.via != "session":
+        raise HTTPException(403, "Sign in to Sutra to set up a tool server that runs a program; an API key can't.")
 
 
 async def _connect(server: MCPServer) -> None:
@@ -38,8 +45,11 @@ async def list_mcp_servers(db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/", response_model=MCPServerResponse)
-async def create_mcp_server(server_in: MCPServerCreate, db: AsyncSession = Depends(get_db)):
+async def create_mcp_server(
+    server_in: MCPServerCreate, db: AsyncSession = Depends(get_db), caller: Caller = Depends(get_caller),
+):
     """Register a new MCP server."""
+    _may_run_programs(caller, server_in.transport_type)
     server = MCPServer(**server_in.model_dump())
     db.add(server)
     await db.commit()
@@ -58,13 +68,15 @@ async def get_mcp_server(server_id: str, db: AsyncSession = Depends(get_db)):
 
 @router.put("/{server_id}", response_model=MCPServerResponse)
 async def update_mcp_server(
-    server_id: str, server_in: MCPServerUpdate, db: AsyncSession = Depends(get_db)
+    server_id: str, server_in: MCPServerUpdate, db: AsyncSession = Depends(get_db),
+    caller: Caller = Depends(get_caller),
 ):
     """Update a specific MCP server."""
     server = await db.get(MCPServer, server_id)
     if not server:
         raise HTTPException(status_code=404, detail="MCP Server not found")
 
+    _may_run_programs(caller, server.transport_type, server_in.transport_type or "")
     update_data = server_in.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(server, field, value)

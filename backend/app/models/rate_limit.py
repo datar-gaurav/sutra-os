@@ -21,6 +21,12 @@ class ModelRateLimit(Base, TimestampMixin):
     requests_per_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tokens_per_minute: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tokens_per_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Most output tokens one request may ask for. Some providers refuse a request whose
+    # max_tokens is above their output limit per minute (Groq's qwen3.8-27b: 1,000).
+    max_output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Some providers count input and output apart (Groq: ITPM and OTPM). Null: not counted apart.
+    input_tokens_per_minute: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens_per_minute: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # How often the daily counters reset (hours). Default 24.
     refresh_interval_hours: Mapped[int] = mapped_column(Integer, nullable=False, default=24)

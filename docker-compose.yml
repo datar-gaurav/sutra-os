@@ -2,7 +2,8 @@ version: "3.9"
 
 services:
   db:
-    image: postgres:16-alpine
+    restart: unless-stopped
+    image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-sutra}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sutra_dev}
@@ -18,7 +19,8 @@ services:
       retries: 5
 
   redis:
-    image: redis:7-alpine
+    restart: unless-stopped
+    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
     # ports:          # Uncomment for local debugging only
     #   - "6379:6379"
     healthcheck:
@@ -29,7 +31,7 @@ services:
 
   mlflow-init:
     # One-shot: ensure the `mlflow` database exists in the shared Postgres instance.
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD:-sutra_dev}
     entrypoint: ["sh", "-c"]
@@ -43,21 +45,24 @@ services:
     restart: "no"
 
   mlflow:
-    image: ghcr.io/mlflow/mlflow:v3.0.0
+    restart: unless-stopped
+    image: ghcr.io/mlflow/mlflow:v3.0.0@sha256:ab9111c83926b35408cac3b158575f8e586270ae1a5d5ae7da771f74c3984840
     # Not published to the host by default: the backend reaches it at
     # http://mlflow:5000 inside the Compose network. To browse the UI from
     # this Mac, add -f docker-compose.mlflow-ui.yml (binds 127.0.0.1:5001).
     environment:
+      MLFLOW_DISABLE_TELEMETRY: "true"
       MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${POSTGRES_USER:-sutra}:${POSTGRES_PASSWORD:-sutra_dev}@db:5432/mlflow
     entrypoint: ["sh", "-c"]
     command:
       - |
-        pip install psycopg2-binary >/dev/null 2>&1 \
+        pip install psycopg2-binary==2.9.13 >/dev/null 2>&1 \
         && mlflow server \
              --host 0.0.0.0 --port 5000 \
              --backend-store-uri "$$MLFLOW_BACKEND_STORE_URI" \
              --artifacts-destination /mlflow-artifacts \
-             --serve-artifacts
+             --serve-artifacts \
+             --workers 1
     volumes:
       - mlflow-artifacts:/mlflow-artifacts
     depends_on:
@@ -67,6 +72,7 @@ services:
         condition: service_completed_successfully
 
   backend:
+    restart: unless-stopped
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -81,8 +87,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
-      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      OLLAMA_BASE_URL: ${SUTRA_OLLAMA_URL:-http://host.docker.internal:11434}
       MLFLOW_ENABLED: "true"
+      MLFLOW_DISABLE_TELEMETRY: "true"  # it would report its use to its maker
       MLFLOW_TRACKING_URI: http://mlflow:5000
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -98,6 +105,7 @@ services:
     # start.sh is the ENTRYPOINT; override command with ["--reload"] in dev
 
   frontend:
+    restart: unless-stopped
     build:
       context: ./frontend
       dockerfile: Dockerfile
@@ -106,6 +114,7 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: http://localhost:8000
       NEXT_PUBLIC_WS_URL: ws://localhost:8000
+      BACKEND_HEALTH_URL: http://backend:8000
       NEXT_DEV: "0"
     volumes:
       - ./frontend:/app
@@ -115,6 +124,7 @@ services:
     # start.sh is the ENTRYPOINT — no command needed
 
   celery:
+    restart: unless-stopped
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -125,8 +135,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
-      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      OLLAMA_BASE_URL: ${SUTRA_OLLAMA_URL:-http://host.docker.internal:11434}
       MLFLOW_ENABLED: "true"
+      MLFLOW_DISABLE_TELEMETRY: "true"  # it would report its use to its maker
       MLFLOW_TRACKING_URI: http://mlflow:5000
     volumes:
       - ./backend:/app
@@ -138,7 +149,8 @@ services:
       mlflow:
         condition: service_started
     entrypoint: []
-    command: celery -A app.worker worker --loglevel=info
+    # One process, up to four when there is work. Without this there is one per CPU core, each with 170 MB.
+    command: celery -A app.worker worker --loglevel=info --autoscale=4,1
 
 volumes:
   pgdata:

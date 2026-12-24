@@ -12,6 +12,7 @@ import {
     ChevronRight,
     Plus,
     Search,
+    Smartphone,
     Trash2,
     Settings,
     MoreVertical,
@@ -47,12 +48,14 @@ import {
     googleDriveApi,
     jobsApi,
     workflowsApi,
+    assistantApi,
     type Agent,
     type ChatMessage,
     type Conversation,
     type Project,
     type Skill,
     type LLMPurpose,
+    type ReplyModel,
 } from "@/lib/api";
 import { wsClient } from "@/lib/ws";
 import { voiceApi } from "@/lib/api";
@@ -217,6 +220,17 @@ function InlineApprovalCard({ approval, onDecide }: { approval: InlineApproval; 
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
+/** Which model wrote a reply, and whether it stood in for another one. */
+function ReplyModelLine({ model }: { model?: ReplyModel }) {
+    if (!model) return null;
+    return (
+        <p className={`text-xs mt-1 ${model.instead_of ? "text-amber-600 dark:text-amber-400" : "text-gray-400"}`}>
+            {model.model}{model.local ? ", on this Mac" : ""}
+            {model.instead_of && ` instead of ${model.instead_of.model}: ${model.reason}`}
+        </p>
+    );
+}
+
 export default function ChatPage() {
     // ── Core State ───────────────────────────────────────────────────────────────
     const [agents, setAgents] = useState<Agent[]>([]);
@@ -229,6 +243,7 @@ export default function ChatPage() {
     const [input, setInput] = useState("");
     const [streaming, setStreaming] = useState(false);
     const [streamContent, setStreamContent] = useState("");
+    const [streamStatus, setStreamStatus] = useState("");
     const [streamToolSteps, setStreamToolSteps] = useState<ToolStep[]>([]);
     const [inlineApprovals, setInlineApprovals] = useState<InlineApproval[]>([]);
     const [showAgentPicker, setShowAgentPicker] = useState(false);
@@ -324,11 +339,12 @@ export default function ChatPage() {
 
         projectsApi.list({ status: "active" }).then(setProjects).catch(() => {});
 
-        agentsApi.list().then((list) => {
+        const chosen = assistantApi.get().then(d => d.typed?.agent_id).catch(() => undefined);
+        Promise.all([agentsApi.list(), chosen]).then(([list, defaultId]) => {
             const running = list.filter((a) => a.status === "running");
             setAgents(running);
 
-            const dash = running.find(a => a.name === "Dash");
+            const dash = running.find(a => a.id === defaultId) ?? running.find(a => a.name === "Dash");
             const first = dash || (running.length > 0 ? running[0] : null);
             if (first && !selectedAgent) {
                 setSelectedAgent(first);
@@ -458,6 +474,15 @@ export default function ChatPage() {
         });
     };
 
+    // Which conversations also appear in Powerdial; null while Sutra doesn't offer that.
+    const [linked, setLinked] = useState<string[] | null>(null);
+    useEffect(() => { chatApi.linked().then(setLinked); }, []);
+    const toggleLink = async (conversationId: string) => {
+        setConvMenuOpen(null);
+        await chatApi.link(conversationId, !linked?.includes(conversationId));
+        setLinked(await chatApi.linked());
+    };
+
     const handleDeleteConversation = async (agentId: string, conversationId: string) => {
         setConvMenuOpen(null);
         await chatApi.deleteConversation(agentId, conversationId);
@@ -524,6 +549,7 @@ export default function ChatPage() {
 
         setStreaming(true);
         setStreamContent("");
+        setStreamStatus("");
 
         try {
             const token = localStorage.getItem("sutra_access_token");
@@ -548,6 +574,7 @@ export default function ChatPage() {
 
             const decoder = new TextDecoder();
             let fullContent = "";
+            let usedModel: ReplyModel | undefined;
             let currentConversationId = activeConversationId;
 
             while (true) {
@@ -573,6 +600,13 @@ export default function ChatPage() {
                         } else if (data.type === "token") {
                             fullContent += data.content;
                             setStreamContent(fullContent);
+                        } else if (data.type === "fallback") {
+                            fullContent = "";  // the next model starts the answer again
+                            setStreamContent("");
+                        } else if (data.type === "status") {
+                            setStreamStatus(data.content);
+                        } else if (data.type === "model") {
+                            usedModel = data;
                         } else if (data.type === "tool_start") {
                             setStreamToolSteps(prev => [...prev, { name: data.content, input: data.input || "", status: "running" }]);
                         } else if (data.type === "tool_end") {
@@ -600,6 +634,7 @@ export default function ChatPage() {
                 role: "assistant",
                 content: fullContent,
                 tool_calls: finalToolSteps.length > 0 ? finalToolSteps : null,
+                model: usedModel,
                 created_at: new Date().toISOString(),
             };
             setMessages((prev) => [...prev, assistantMsg]);
@@ -970,6 +1005,15 @@ export default function ChatPage() {
                                                     </button>
                                                     {convMenuOpen === conv.id && (
                                                         <div className="absolute right-0 top-full mt-0.5 z-50 bg-white border border-stone-200 rounded-lg shadow-lg py-1 min-w-[120px]">
+                                                            {linked && (
+                                                                <button
+                                                                    onClick={() => toggleLink(conv.id)}
+                                                                    className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-stone-700 hover:bg-stone-50 transition-colors whitespace-nowrap"
+                                                                >
+                                                                    <Smartphone className="w-3.5 h-3.5" />
+                                                                    {linked.includes(conv.id) ? "Remove from Powerdial" : "Continue in Powerdial"}
+                                                                </button>
+                                                            )}
                                                             <button
                                                                 onClick={() => handleDeleteConversation(agent.id, conv.id)}
                                                                 className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 transition-colors"
@@ -1386,6 +1430,7 @@ export default function ChatPage() {
                                             }`}>
                                                 <div className="whitespace-pre-wrap">{msg.content}</div>
                                             </div>
+                                            {msg.role === "assistant" && <ReplyModelLine model={msg.model ?? msg.tool_calls?.model} />}
                                             {msg.tool_calls && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0 && (
                                                 <div className="flex flex-col gap-1.5 w-full">
                                                     {msg.tool_calls.map((tc: any, i: number) => (
@@ -1436,6 +1481,7 @@ export default function ChatPage() {
                                         </div>
                                         <div className="flex flex-col gap-1.5">
                                             <div className="px-4 py-3 rounded-2xl rounded-tl-sm bg-white border border-stone-200 shadow-sm">
+                                                {streamStatus && <p className="text-xs text-stone-500 mb-2">{streamStatus}</p>}
                                                 <div className="flex gap-1.5">
                                                     <div className="w-1.5 h-1.5 rounded-full bg-stone-400 animate-bounce" />
                                                     <div className="w-1.5 h-1.5 rounded-full bg-stone-400 animate-bounce [animation-delay:0.2s]" />

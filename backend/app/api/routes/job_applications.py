@@ -158,8 +158,11 @@ async def capture_job(
 
         async def _fire():
             try:
+                from app.core.action_policy import enforced_scope
                 from app.core.resume_review_loop import run_resume_review_loop
-                await run_resume_review_loop(app_id_captured, fire_payload)
+
+                with enforced_scope(trigger.enforce_approvals):
+                    await run_resume_review_loop(app_id_captured, fire_payload)
             except Exception as e:
                 logger.exception(f"Resume review loop failed: {e}")
                 # Fall back to the plain trigger so the user still gets a resume.

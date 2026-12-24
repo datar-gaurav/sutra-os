@@ -5,7 +5,7 @@ from enum import Enum as PyEnum
 from sqlalchemy import Boolean, Enum, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, TimestampMixin, generate_uuid
+from app.models.base import Base, PrivateMixin, TimestampMixin, generate_uuid
 
 
 class DocumentSourceType(str, PyEnum):
@@ -39,7 +39,7 @@ class KnowledgeBase(Base, TimestampMixin):
     )
 
 
-class Document(Base, TimestampMixin):
+class Document(Base, TimestampMixin, PrivateMixin):
     """A single source document ingested into a knowledge base."""
 
     __tablename__ = "rag_documents"
@@ -71,7 +71,7 @@ class Document(Base, TimestampMixin):
     )
 
 
-class DocumentChunk(Base, TimestampMixin):
+class DocumentChunk(Base, TimestampMixin, PrivateMixin):
     """A chunked passage from a document with its embedding vector."""
 
     __tablename__ = "document_chunks"
@@ -87,6 +87,8 @@ class DocumentChunk(Base, TimestampMixin):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     # JSON-encoded list[float] — same pattern as Memory.embedding
     embedding: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Model the vector came from; None on chunks stored before this was recorded.
+    embedding_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     token_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     document: Mapped["Document"] = relationship(back_populates="chunks")

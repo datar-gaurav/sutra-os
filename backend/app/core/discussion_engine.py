@@ -137,7 +137,7 @@ async def _prefetch_agent_memories(agent_id: str, topic: str) -> str | None:
         return None
 
     try:
-        from app.core.memory_service import memory_service
+        from app.core.memory_service import memory_service, origin
         async with async_session_factory() as db:
             memories = await memory_service.search(
                 db=db,
@@ -148,7 +148,7 @@ async def _prefetch_agent_memories(agent_id: str, topic: str) -> str | None:
             )
         if not memories:
             return None
-        lines = [f"- [{m.type}] {m.content}" for m in memories]
+        lines = [f"- {m.content} ({origin(m)})" for m in memories]
         return "\n".join(lines)
     except Exception as e:
         logger.warning(f"Memory pre-fetch failed for agent {agent_id}: {e}")
@@ -239,7 +239,20 @@ async def _generate_summary(discussion: Discussion, moderator_agent_id: str | No
 class DiscussionEngine:
     """Runs multi-agent discussions turn by turn, streaming events."""
 
-    async def run(
+    async def run(self, discussion_id: str) -> AsyncGenerator[dict, None]:
+        """Run under private_local if any participant is private: they all read the transcript."""
+        from app.core.execution_profile import agents_are_private, profile_scope
+
+        async with async_session_factory() as db:
+            row = await db.get(Discussion, discussion_id)
+            private = bool(row) and await agents_are_private(
+                db, [*row.participant_agent_ids, row.moderator_agent_id]
+            )
+        with profile_scope(private):
+            async for event in self._run(discussion_id):
+                yield event
+
+    async def _run(
         self,
         discussion_id: str,
     ) -> AsyncGenerator[dict, None]:

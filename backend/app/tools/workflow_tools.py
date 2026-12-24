@@ -7,6 +7,8 @@ import uuid
 
 from langchain_core.tools import tool
 
+from app.core import automations
+
 logger = logging.getLogger(__name__)
 
 WORKFLOW_TOOL_IDS = {
@@ -234,6 +236,7 @@ def create_workflow_tools():
 
             async with async_session_factory() as db:
                 workflow = Workflow(
+                    owner_user_id=automations.acting_for.get(),
                     name=name,
                     description=description,
                     schedule_interval=schedule_interval,
@@ -305,7 +308,6 @@ def create_workflow_tools():
         """Execute a workflow by its ID. Optionally provide an initial input string
         that will be passed to the first node. Returns immediately — execution runs
         in the background. Use get_workflow_details to check last_run_status later."""
-        import asyncio
         from app.db.session import async_session_factory
         from app.models.workflow import Workflow
 
@@ -316,10 +318,10 @@ def create_workflow_tools():
                     return json.dumps({"error": f"Workflow '{workflow_id}' not found."})
                 if not workflow.is_active:
                     return json.dumps({"error": f"Workflow '{workflow.name}' is not active."})
-                name = workflow.name
+                name, enforced = workflow.name, workflow.enforce_approvals
 
             from app.core.scheduler import execute_workflow as _exec
-            asyncio.create_task(_exec(workflow_id, initial_input=initial_input))
+            await automations.begin(enforced, _exec(workflow_id, initial_input=initial_input))
 
             return json.dumps({
                 "success": True,
@@ -335,6 +337,8 @@ def create_workflow_tools():
     async def get_workflow_details(workflow_id: str) -> str:
         """Get full details of a workflow including its node/edge structure,
         schedule, last run status, and the most recent execution logs."""
+        from app.core.execution_profile import agents_are_private, hides_private
+        from app.core.workflow_engine import _agents_in
         from app.db.session import async_session_factory
         from app.models.workflow import Workflow
 
@@ -369,6 +373,8 @@ def create_workflow_tools():
 
                 # Last 10 log entries
                 recent_logs = (workflow.last_run_logs or [])[-10:]
+                if hides_private() and await agents_are_private(db, await _agents_in(db, definition)):
+                    recent_logs = [{"type": "info", "message": "Not shown: a private agent took part."}]
 
                 return json.dumps({
                     "id": workflow.id,

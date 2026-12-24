@@ -6,16 +6,15 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import {
     LayoutDashboard, Bot, MessageSquare, Settings, Activity, Zap, GitMerge,
     Menu, CalendarClock, Blocks, Brain, ScrollText, LogOut, KanbanSquare,
-    MessagesSquare, ShieldCheck, Network, Target, DollarSign, BookOpen,
+    MessagesSquare, ShieldCheck, Lightbulb, FlaskConical, Network, Target, DollarSign, BookOpen,
     Package, Mail, Webhook, BarChart3, ChevronDown, ChevronRight, Pencil, Sparkles, Link2, Hammer, TrendingUp,
     ExternalLink, HardDrive, Layers, Dna, Bell, FolderKanban, Gauge, ArrowUp, ArrowDown, Gavel, Inbox,
 } from "lucide-react";
 import { authStorage } from "@/lib/auth";
 import { authApi, approvalsApi, alertsApi } from "@/lib/api";
 import { wsClient } from "@/lib/ws";
-import { DM_Sans } from "next/font/google";
+import { dmSans } from "@/lib/fonts";
 
-const dmSans = DM_Sans({ subsets: ["latin"], weight: ["700", "900"] });
 
 // ─── Nav structure ────────────────────────────────────────────────────────────
 
@@ -88,6 +87,8 @@ const NAV_GROUPS: NavGroup[] = [
             { href: "/discussions", label: "Discussions", icon: MessagesSquare },
             { href: "/councils", label: "Council", icon: Gavel },
             { href: "/approvals", label: "Approvals", icon: ShieldCheck },
+            { href: "/reviews", label: "Reviews", icon: FlaskConical },
+            { href: "/proactive", label: "Suggestions", icon: Lightbulb },
         ],
     },
     {

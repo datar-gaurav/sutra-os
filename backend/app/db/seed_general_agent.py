@@ -114,23 +114,7 @@ async def seed_general_agent(db: AsyncSession) -> None:
     # Start the agent in the agent manager
     try:
         from app.core.agent_manager import agent_manager
-        agent_info = {
-            "id": agent.id,
-            "name": agent.name,
-            "description": agent.description,
-            "system_prompt": agent.system_prompt,
-            "llm_provider": agent.llm_provider,
-            "llm_model": agent.llm_model,
-            "temperature": agent.temperature,
-            "max_tokens": agent.max_tokens,
-            "purpose_id": agent.purpose_id,
-            "enabled_tools": agent.enabled_tools or [],
-            "secondary_provider": agent.secondary_provider,
-            "secondary_model": agent.secondary_model,
-            "fallback_provider": agent.fallback_provider,
-            "fallback_model": agent.fallback_model,
-            "max_tool_calls_per_run": agent.max_tool_calls_per_run,
-        }
+        agent_info = agent_manager.config_of(agent)
         await agent_manager.start_agent(agent_info)
         logger.info("✅ Dash agent seeded and started.")
     except Exception as e:

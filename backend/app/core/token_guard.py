@@ -7,7 +7,7 @@ fit within a model's context window before sending to the LLM provider.
 import logging
 from typing import TYPE_CHECKING
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app.core.tracing import set_attrs, span
 
@@ -38,9 +38,9 @@ MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     "google/gemini-2.0-flash": 1_048_576,
     "google/gemini-1.5-flash": 1_048_576,
     # Groq
-    "groq/llama-3.1-8b-instant": 131_072,
-    "groq/llama-3.1-70b-versatile": 131_072,
-    "groq/mixtral-8x7b-32768": 32_768,
+    "groq/qwen/qwen3.8-27b": 131_072,
+    "groq/openai/gpt-oss-120b": 131_072,
+    "groq/openai/gpt-oss-20b": 131_072,
     # Perplexity
     "perplexity/llama-3.1-sonar-large-128k-online": 127_072,
 }
@@ -78,6 +78,17 @@ def estimate_messages_tokens(messages: list[BaseMessage]) -> int:
 
 def get_context_limit(provider: str, model: str) -> int:
     """Return usable input token limit for a model (with safety margin applied)."""
+    from app.core.llm_registry import llm_registry
+
+    configured = llm_registry.context_window(provider)
+    if configured:
+        return int(configured * CONTEXT_SAFETY_MARGIN)
+    provider = llm_registry.provider_type(provider)
+    if provider == "ollama":
+        from app.core.ollama_options import effective_context_window
+
+        window = effective_context_window(model, DEFAULT_CONTEXT_WINDOW)
+        return int(window * CONTEXT_SAFETY_MARGIN)
     key = f"{provider}/{model}"
     window = MODEL_CONTEXT_WINDOWS.get(key, DEFAULT_CONTEXT_WINDOW)
     return int(window * CONTEXT_SAFETY_MARGIN)
@@ -121,7 +132,7 @@ def trim_messages_to_fit(
         max_tokens=max_tokens,
         initial_msg_count=len(messages),
     ) as _trim_span:
-        trimmed = _trim_impl(messages, max_tokens, first_system_idx)
+        trimmed = _trim_impl(messages, max_tokens, first_system_idx, last_human_idx)
         final_tokens = estimate_messages_tokens(trimmed)
         set_attrs(
             _trim_span,
@@ -137,6 +148,7 @@ def _trim_impl(
     messages: list[BaseMessage],
     max_tokens: int,
     first_system_idx: int | None,
+    last_human_idx: int | None = None,
 ) -> list[BaseMessage]:
     """Actual trim logic extracted so the tracing span can wrap it cleanly."""
     # Work on a mutable copy
@@ -149,10 +161,11 @@ def _trim_impl(
         for i in range(len(result)):
             if i == first_system_idx:
                 continue
-            # Don't remove the last human message
-            if i == len(result) - 1 and isinstance(result[i], HumanMessage):
-                continue
-            if isinstance(result[i], (HumanMessage, AIMessage)):
+            # From the latest question on, keep everything: the question carries
+            # this turn's memories, and tool results must follow their calls.
+            if last_human_idx is not None and i >= last_human_idx:
+                break
+            if isinstance(result[i], (HumanMessage, AIMessage, ToolMessage)):
                 result.pop(i)
                 # Recalculate protected indices
                 first_system_idx = None

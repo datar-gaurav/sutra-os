@@ -6,9 +6,24 @@ to reduce API calls (N individual calls → ceil(N/batch_size) batch calls).
 
 import asyncio
 import logging
-import time
+
+from app.core.local_embeddings import local_embedder
+from app.core.priority import CRITICAL, memory_pressure_level
 
 logger = logging.getLogger(__name__)
+
+
+# memories.embedding and older document chunks don't record their model, but only
+# two providers ever wrote them and their sizes differ.
+_IDENTITY_BY_DIM = {1536: "openai:text-embedding-3-small", 768: "ollama:nomic-embed-text"}
+
+
+def same_vector_space(query: list[float], query_model: str | None, stored: list[float],
+                      stored_model: str | None = None) -> bool:
+    """True if two vectors came from the same model and so can be compared."""
+    if len(query) != len(stored):
+        return False
+    return query_model == (stored_model or _IDENTITY_BY_DIM.get(len(stored)))
 
 
 class EmbeddingService:
@@ -78,9 +93,45 @@ class EmbeddingService:
             logger.error(f"Batch embedding failed, falling back to individual: {e}")
             return [self.embed(t) for t in texts]
 
-    async def aembed(self, text: str) -> list[float] | None:
-        """Async wrapper — routes through batcher for efficiency."""
-        return await embedding_batcher.embed(text)
+    def mode(self) -> str:
+        """"local", "none" or "auto" for the current turn."""
+        from app.core.execution_profile import is_private
+        from app.core.system_settings import sys_settings
+
+        configured = sys_settings.get("embedding_provider")
+        if configured == "none":
+            return "none"
+        return "local" if configured == "local" or is_private() else "auto"
+
+    def identity(self) -> str | None:
+        """Which model the current turn's vectors come from; None if none."""
+        mode = self.mode()
+        if mode == "local":
+            return local_embedder.identity
+        if mode == "none":
+            return None
+        self._init_embedder()
+        if not self._embedder:
+            return None
+        return _IDENTITY_BY_DIM[1536 if type(self._embedder).__name__.startswith("OpenAI") else 768]
+
+    async def aembed(self, text: str, kind: str = "document") -> list[float] | None:
+        """Embed one text; None means "use keyword matching"."""
+        mode = self.mode()
+        if mode == "none":
+            return None
+        if mode == "auto":
+            return await embedding_batcher.embed(text)
+        if kind == "query":
+            from app.core.system_settings import sys_settings
+
+            if memory_pressure_level() >= CRITICAL:
+                return None
+            timeout = sys_settings.get("embedding_query_timeout_ms") / 1000
+        else:
+            timeout = 30.0
+        vectors = await local_embedder.embed([text], kind, timeout)
+        return vectors[0] if vectors else None
 
     async def aembed_batch(self, texts: list[str]) -> list[list[float] | None]:
         """Async batch embed — runs sync batch in thread pool."""

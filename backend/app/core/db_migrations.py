@@ -14,6 +14,81 @@ logger = logging.getLogger(__name__)
 # Each entry: (description, SQL)
 # Uses PostgreSQL "ADD COLUMN IF NOT EXISTS" (supported in PG 9.6+).
 MIGRATIONS: list[tuple[str, str]] = [
+    # ── S3: what existed before keeps its behaviour; new rows are enforced ────
+    (
+        "agent_runs.enforced",
+        "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS enforced BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "workflows.enforce_approvals",
+        "ALTER TABLE workflows ADD COLUMN IF NOT EXISTS enforce_approvals BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "jobs.enforce_approvals",
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS enforce_approvals BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "agent_triggers.enforce_approvals",
+        "ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS enforce_approvals BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "agent_goals.enforce_approvals",
+        "ALTER TABLE agent_goals ADD COLUMN IF NOT EXISTS enforce_approvals BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "api_keys.can_approve",
+        "ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS can_approve BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    (
+        "approval_requests.used_at",
+        "ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS used_at TIMESTAMPTZ",
+    ),
+    (
+        # Gates approved before could let any later run of the workflow through.
+        "approval_requests.retire_old_gates",
+        "UPDATE approval_requests SET used_at = now() WHERE used_at IS NULL AND workflow_id IS NOT NULL "
+        "AND status = 'approved' AND NOT COALESCE((context::jsonb) ? 'execution', FALSE)",
+    ),
+    # ── S3.2: who is asked when an automation needs approval ─────────────────
+    *((f"{table}.owner_user_id", f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS owner_user_id VARCHAR(36)")
+      for table in ("jobs", "workflows", "agent_triggers")),
+    (
+        # S3.1: gates had no time limit. Those still open get the default from now on.
+        "approval_requests.gate_expiry",
+        "UPDATE approval_requests SET expires_at = now() + interval '24 hours' WHERE status = 'pending' "
+        "AND workflow_id IS NOT NULL AND expires_at IS NULL",
+    ),
+    (
+        "conversations.untrusted",
+        "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS untrusted BOOLEAN NOT NULL DEFAULT FALSE",
+    ),
+    # Written in a private turn: never read by an open one (app/db/privacy.py)
+    *((f"{table}.private", f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS private BOOLEAN NOT NULL DEFAULT FALSE")
+      for table in ("memories", "tasks", "project_decisions", "conversations", "error_logs", "execution_traces", "agent_goals",
+                    "rag_documents", "document_chunks")),
+    (
+        "memories.conversation_id",
+        "ALTER TABLE memories ADD COLUMN IF NOT EXISTS conversation_id VARCHAR",
+    ),
+    # ── S1: which model embedded a chunk ─────────────────────────────────────
+    (
+        "document_chunks.embedding_model",
+        "ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS embedding_model VARCHAR(100)",
+    ),
+    # ── S1: execution profiles ───────────────────────────────────────────────
+    (
+        "agents.execution_profile",
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS execution_profile VARCHAR(20) NOT NULL DEFAULT 'standard'",
+    ),
+    (
+        "agents.capabilities",
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS capabilities JSON",
+    ),
+    # ── S1: several endpoints per provider type ─────────────────────────────
+    (
+        "llm_providers.context_window",
+        "ALTER TABLE llm_providers ADD COLUMN IF NOT EXISTS context_window INTEGER",
+    ),
     # ── CodeExecutor: fleet jobs can run on Shakha for Forge ────────────────
     (
         "fleet_jobs.runner",
@@ -55,6 +130,10 @@ MIGRATIONS: list[tuple[str, str]] = [
     (
         "memories.consolidated_from",
         "ALTER TABLE memories ADD COLUMN IF NOT EXISTS consolidated_from JSONB",
+    ),
+    (
+        "memories.is_critical",
+        "ALTER TABLE memories ADD COLUMN IF NOT EXISTS is_critical BOOLEAN NOT NULL DEFAULT FALSE",
     ),
     (
         "memories.ttl_days",
@@ -372,6 +451,42 @@ MIGRATIONS: list[tuple[str, str]] = [
         "skills.drop.created_by_agent_id",
         "ALTER TABLE skills DROP COLUMN IF EXISTS created_by_agent_id",
     ),
+    (
+        "action_approvals.signature",
+        "ALTER TABLE action_approvals ADD COLUMN IF NOT EXISTS signature VARCHAR(400)",
+    ),
+    (
+        "desktop_requests.mode",
+        "ALTER TABLE desktop_requests ADD COLUMN IF NOT EXISTS mode VARCHAR(8) NOT NULL DEFAULT 'dry_run'",
+    ),
+    (
+        "desktop_requests.approval_id",
+        "ALTER TABLE desktop_requests ADD COLUMN IF NOT EXISTS approval_id VARCHAR(36) UNIQUE",
+    ),
+    (
+        "automation_runs.settled",
+        "ALTER TABLE automation_runs ADD COLUMN IF NOT EXISTS settled VARCHAR(12)",
+    ),
+    (
+        "automation_runs.settled_at",
+        "ALTER TABLE automation_runs ADD COLUMN IF NOT EXISTS settled_at TIMESTAMP WITH TIME ZONE",
+    ),
+    (
+        "model_rate_limits.max_output_tokens",
+        "ALTER TABLE model_rate_limits ADD COLUMN IF NOT EXISTS max_output_tokens INTEGER",
+    ),
+    (
+        "model_rate_limits.input_tokens_per_minute",
+        "ALTER TABLE model_rate_limits ADD COLUMN IF NOT EXISTS input_tokens_per_minute INTEGER",
+    ),
+    (
+        "model_rate_limits.output_tokens_per_minute",
+        "ALTER TABLE model_rate_limits ADD COLUMN IF NOT EXISTS output_tokens_per_minute INTEGER",
+    ),
+    (
+        "agents.max_tokens_per_run",
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS max_tokens_per_run INTEGER NOT NULL DEFAULT 0",
+    ),
 ]
 
 
@@ -381,7 +496,10 @@ async def run_migrations(db: AsyncSession) -> tuple[int, int]:
     failed = 0
     for desc, sql in MIGRATIONS:
         try:
-            await db.execute(text(sql))
+            # A savepoint each: in one shared transaction, a single failure
+            # makes Postgres reject the rest and roll back those before it.
+            async with db.begin_nested():
+                await db.execute(text(sql))
             succeeded += 1
         except Exception as e:
             # Column might already exist, table might not exist yet, etc.

@@ -39,10 +39,13 @@ from app.tools.goal_tools import GOAL_TOOL_IDS, create_goal_tools
 from app.tools.telegram_tools import TELEGRAM_TOOL_IDS, create_telegram_tools
 from app.tools.forge_tools import FORGE_TOOL_IDS, create_forge_tools
 from app.tools.google_drive_tools import GOOGLE_DRIVE_TOOL_IDS, create_google_drive_tools
+from app.tools.desktop_tools import DESKTOP_TOOL_IDS, create_desktop_tools
+from app.tools.review_tools import REVIEW_TOOL_IDS, create_review_tools
 from app.tools.scheduling_tools import SCHEDULING_TOOL_IDS, create_scheduling_tools
 from app.tools.evolve_tools import EVOLVE_TOOL_IDS, create_evolve_tools
 from app.tools.fleet_tools import FLEET_TOOL_IDS, create_fleet_tools
 from app.tools.google_calendar_tools import GCAL_TOOL_IDS, create_google_calendar_tools
+from app.tools.personal_tools import PERSONAL_TOOL_IDS, create_personal_tools
 from app.tools.workflow_tools import WORKFLOW_TOOL_IDS, create_workflow_tools
 from app.tools.browser_tools import BROWSER_TOOL_IDS, create_browser_tools
 from app.tools.playbook_tools import PLAYBOOK_TOOL_IDS, create_playbook_tools
@@ -569,6 +572,16 @@ TOOL_CATALOG: list[dict] = [
         "category": "integrations",
         "is_dangerous": False,
     },
+    # ── Personal data on this Mac (read-only; needs the personal_read capability) ─────────
+    {"id": "cadence_brief", "name": "Cadence: Brief", "description": "Cadence's brief: what to do next, today's short list, the week's themes.", "category": "personal", "is_dangerous": False},
+    {"id": "cadence_tasks", "name": "Cadence: Open Tasks", "description": "The user's open Cadence tasks.", "category": "personal", "is_dangerous": False},
+    {"id": "cadence_goals", "name": "Cadence: Goals", "description": "The user's Cadence goals.", "category": "personal", "is_dangerous": False},
+    {"id": "cadence_agenda", "name": "Cadence: Agenda", "description": "Today's and tomorrow's meetings as Cadence last wrote them.", "category": "personal", "is_dangerous": False},
+    {"id": "cadence_review", "name": "Cadence: Day Review", "description": "Counts of today's outcomes from the evening check-in.", "category": "personal", "is_dangerous": False},
+    {"id": "mail_recent", "name": "Apple Mail: Recent", "description": "Recent inbox messages (sender, subject, time, read) from Apple Mail on this Mac. Read-only.", "category": "personal", "is_dangerous": False},
+    {"id": "mail_read_message", "name": "Apple Mail: Read Message", "description": "The start of one Apple Mail message's text. Read-only.", "category": "personal", "is_dangerous": False},
+    {"id": "recent_activity", "name": "Recent Activity", "description": "What agents, automations and Sutra tasks did lately, from Sutra's own records.", "category": "agents", "is_dangerous": False},
+    {"id": "list_agents", "name": "List Agents", "description": "The agents running now and what each is for.", "category": "agents", "is_dangerous": False},
     # ── Google Calendar ─────────────────────────────────────────────────────────
     {
         "id": "gcal_list_events",
@@ -654,6 +667,35 @@ TOOL_CATALOG: list[dict] = [
         "name": "Get Workflow Details",
         "description": "Get the full node/edge structure, schedule, and last execution logs for a workflow.",
         "category": "workflows",
+        "is_dangerous": False,
+    },
+    # ── Repository reviews ────────────────────────────────────────────────────
+    {
+        "id": "desktop_dry_run",
+        "name": "Ask the Mac (Dry Run)",
+        "description": "Ask Powerdial's Mac app what steps in TextEdit, Preview, Notes or Finder would be and need. Nothing is done.",
+        "category": "desktop",
+        "is_dangerous": False,
+    },
+    {
+        "id": "desktop_act",
+        "name": "Open or Show on the Mac",
+        "description": "Open a document in TextEdit or Preview, bring an app to the front, or show a file in the Finder. Each time approved with Touch ID.",
+        "category": "desktop",
+        "is_dangerous": True,
+    },
+    {
+        "id": "start_review",
+        "name": "Start Review",
+        "description": "Run the tests of one commit in a sealed copy on the Mac. Needs REVIEW_ENABLED and the review worker.",
+        "category": "reviews",
+        "is_dangerous": True,
+    },
+    {
+        "id": "read_review",
+        "name": "Read Review",
+        "description": "Read the report of the latest review, and list the repositories that can be reviewed.",
+        "category": "reviews",
         "is_dangerous": False,
     },
     # ── Self-Scheduling ────────────────────────────────────────────────────────
@@ -1036,6 +1078,12 @@ def get_tools_by_ids(tool_ids: list[str], agent_id: str | None = None) -> list[B
             if tid in GOOGLE_DRIVE_TOOL_IDS and tid in gdrive_tools_map:
                 tools.append(gdrive_tools_map[tid])
 
+    if any(tid in PERSONAL_TOOL_IDS for tid in tool_ids):
+        personal_map = {t.name: t for t in create_personal_tools(agent_id or "")}
+        for tid in tool_ids:
+            if tid in PERSONAL_TOOL_IDS and tid in personal_map:
+                tools.append(personal_map[tid])
+
     needs_google_calendar_tools = any(tid in GCAL_TOOL_IDS for tid in tool_ids)
     if needs_google_calendar_tools and agent_id:
         gcal_tools_map = {t.name: t for t in create_google_calendar_tools(agent_id)}
@@ -1049,6 +1097,12 @@ def get_tools_by_ids(tool_ids: list[str], agent_id: str | None = None) -> list[B
         for tid in tool_ids:
             if tid in WORKFLOW_TOOL_IDS and tid in wf_tools_map:
                 tools.append(wf_tools_map[tid])
+
+    if agent_id and any(tid in DESKTOP_TOOL_IDS for tid in tool_ids):
+        tools.extend(t for t in create_desktop_tools(agent_id) if t.name in tool_ids)
+
+    if any(tid in REVIEW_TOOL_IDS for tid in tool_ids):
+        tools.extend(t for t in create_review_tools() if t.name in tool_ids)
 
     needs_scheduling_tools = any(tid in SCHEDULING_TOOL_IDS for tid in tool_ids)
     if needs_scheduling_tools and agent_id:

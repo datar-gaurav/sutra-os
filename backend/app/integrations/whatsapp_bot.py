@@ -107,6 +107,7 @@ def setup_whatsapp(fastapi_app) -> WhatsApp | None:
         try:
             response = await orchestrator.route_message(
                 agent_id=agent_id,
+                reply_channel="WhatsApp",
                 message=message,
             )
             reply = f"🤖 *{agent_name}*:\n\n{response['output']}"
@@ -153,6 +154,7 @@ def setup_whatsapp(fastapi_app) -> WhatsApp | None:
         try:
             response = await orchestrator.route_message(
                 agent_id=agent_id,
+                reply_channel="WhatsApp",
                 message=message,
             )
             reply = f"🤖 *{agent_name}*:\n\n{response['output']}"

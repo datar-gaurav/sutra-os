@@ -97,8 +97,8 @@ const COMMON_PROVIDERS = [
 // Fallback models when API is unreachable
 const FALLBACK_MODELS: Record<string, { value: string; label: string }[]> = {
     groq: [
-        { value: "qwen/qwen3-32b", label: "Qwen 3 32B" },
-        { value: "llama-3.3-70b-versatile", label: "Llama 3.3 70B" },
+        { value: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B" },
+        { value: "openai/gpt-oss-120b", label: "GPT-OSS 120B" },
     ],
     openai: [
         { value: "gpt-4o", label: "GPT-4o" },
@@ -150,7 +150,7 @@ function NewForgeModal({ onClose, onCreated }: { onClose: () => void; onCreated:
     const [repo, setRepo] = useState("");
     const [description, setDescription] = useState("");
     const [provider, setProvider] = useState("groq");
-    const [model, setModel] = useState("qwen/qwen3-32b");
+    const [model, setModel] = useState("qwen/qwen3.8-27b");
     const [customModel, setCustomModel] = useState("");
     const [autoApprove, setAutoApprove] = useState(false);
     const [loading, setLoading] = useState(false);

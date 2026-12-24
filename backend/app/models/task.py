@@ -6,7 +6,7 @@ from datetime import datetime
 from sqlalchemy import DateTime, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, TimestampMixin, generate_uuid
+from app.models.base import Base, PrivateMixin, TimestampMixin, generate_uuid
 
 
 class TaskStatus(str, enum.Enum):
@@ -24,7 +24,7 @@ class TaskPriority(str, enum.Enum):
     low = "low"
 
 
-class Task(Base, TimestampMixin):
+class Task(Base, TimestampMixin, PrivateMixin):
     """A task is a unit of work, optionally assigned to an agent or user."""
 
     __tablename__ = "tasks"

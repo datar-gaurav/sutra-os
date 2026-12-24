@@ -5,6 +5,8 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.execution_profile import is_private, model_is_local
+from app.core.model_choice import may_switch
 from app.core.tracing import set_attrs, span
 from app.core.usage_tracker import check_capacity
 from app.models.llm_purpose import LLMPurpose
@@ -70,6 +72,12 @@ async def resolve_model(
                 reasons=["No model slots configured"],
             )
 
+        if not may_switch():
+            # Only the first choice, or for a private turn the first one on this machine.
+            slots = [s for s in slots if not is_private() or model_is_local(s["provider"], s["model"])][:1]
+            if not slots or (slots[0]["provider"], slots[0]["model"]) in exclude:
+                raise SmartRouterError(purpose.name, ["moving to another model is switched off"])
+
         rejection_reasons: list[str] = []
 
         for i, slot in enumerate(slots, 1):
@@ -79,6 +87,12 @@ async def resolve_model(
             if (provider, model) in exclude:
                 rejection_reasons.append(
                     f"P{i} {provider}/{model}: skipped (failed at runtime)"
+                )
+                continue
+
+            if is_private() and not model_is_local(provider, model):
+                rejection_reasons.append(
+                    f"P{i} {provider}/{model}: not local (private_local profile)"
                 )
                 continue
 

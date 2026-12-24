@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -10,17 +11,22 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_LONGEST_SILENCE = 30 * 60.0  # a command-line agent or a local model may work that long without a word
+
 
 class AgentWatchdog:
     """
     Background task that periodically checks agent health.
-    If an agent hasn't sent a heartbeat within 3 × check_interval,
-    it is considered unresponsive and restarted.
+    An agent is a configuration, not a process, so only a turn can hang: if one
+    shows no sign of life for half an hour, or 3 × check_interval if that is
+    longer, its agent is restarted.
     """
 
     def __init__(self):
         self._heartbeats: dict[str, float] = {}  # agent_id → last heartbeat timestamp
         self._restart_counts: dict[str, int] = {}  # agent_id → consecutive restart count
+        self._turns: dict[object, tuple[str, float]] = {}  # turns in progress → agent_id, last sign of life
+        self._given_up: set[str] = set()
         self._task: asyncio.Task | None = None
 
     @property
@@ -38,21 +44,38 @@ class AgentWatchdog:
         from app.core.system_settings import sys_settings
         return sys_settings.get("watchdog_max_restarts") or 3
 
+    @contextmanager
+    def turn(self, agent_id: str):
+        """Watch a turn while it lasts. Call what this yields at every sign of life."""
+        key = object()
+
+        def alive():
+            self._turns[key] = (agent_id, time.monotonic())
+
+        alive()
+        try:
+            yield alive
+        finally:
+            self._turns.pop(key, None)
+
     def heartbeat(self, agent_id: str):
         """Record a heartbeat for an agent. Called after each successful invocation."""
         self._heartbeats[agent_id] = time.monotonic()
         # Reset restart count on successful heartbeat
         self._restart_counts.pop(agent_id, None)
+        self._given_up.discard(agent_id)
 
     def register(self, agent_id: str):
         """Register a newly started agent with an initial heartbeat."""
         self._heartbeats[agent_id] = time.monotonic()
         self._restart_counts.pop(agent_id, None)
+        self._given_up.discard(agent_id)
 
     def unregister(self, agent_id: str):
         """Remove an agent from monitoring (on intentional stop)."""
         self._heartbeats.pop(agent_id, None)
         self._restart_counts.pop(agent_id, None)
+        self._given_up.discard(agent_id)
 
     async def start(self, agent_manager: "AgentManager"):
         """Start the watchdog background loop."""
@@ -81,34 +104,33 @@ class AgentWatchdog:
                 logger.error(f"Watchdog error: {e}")
                 await asyncio.sleep(5)  # Brief pause before retrying
 
+    def _stuck(self, now: float) -> dict[str, float]:
+        """Agents with a turn that has shown no sign of life for too long: how long, in seconds."""
+        limit = max(self.check_interval * self.timeout_multiplier, _LONGEST_SILENCE)
+        stuck: dict[str, float] = {}
+        for agent_id, last in self._turns.values():
+            if now - last > limit:
+                stuck[agent_id] = max(stuck.get(agent_id, 0), now - last)
+        return stuck
+
     async def _check_agents(self, agent_manager: "AgentManager"):
-        """Check all running agents for responsiveness."""
-        now = time.monotonic()
-        timeout = self.check_interval * self.timeout_multiplier
+        """Restart agents with a stuck turn. An agent that nobody is talking to is idle, not ill."""
         running = agent_manager.get_running_agents()
-
-        for agent_id in running:
-            last_beat = self._heartbeats.get(agent_id)
-            if last_beat is None:
-                # Agent started before watchdog — give it a grace period
-                self._heartbeats[agent_id] = now
+        for agent_id, elapsed in self._stuck(time.monotonic()).items():
+            if agent_id not in running:
                 continue
-
-            elapsed = now - last_beat
-            if elapsed <= timeout:
-                continue
-
-            # Agent is unresponsive
             restarts = self._restart_counts.get(agent_id, 0)
             if restarts >= self._max_restarts:
-                logger.error(
-                    f"Agent {agent_id} unresponsive after {restarts} restart attempts. "
-                    f"Giving up — manual intervention required."
-                )
+                if agent_id not in self._given_up:
+                    self._given_up.add(agent_id)
+                    logger.error(
+                        f"Agent {agent_id} still stuck after {restarts} restart attempts. "
+                        f"Giving up — manual intervention required."
+                    )
                 continue
 
             logger.warning(
-                f"Agent {agent_id} unresponsive ({elapsed:.0f}s since last heartbeat). "
+                f"Agent {agent_id} stuck: a turn has been silent for {elapsed:.0f}s. "
                 f"Attempting restart ({restarts + 1}/{self._max_restarts})..."
             )
 
@@ -121,7 +143,9 @@ class AgentWatchdog:
                 result = await agent_manager.restart_agent(config)
                 self._restart_counts[agent_id] = restarts + 1
                 if result.get("status") == "running":
-                    self._heartbeats[agent_id] = time.monotonic()
+                    for key, (owner, _) in list(self._turns.items()):
+                        if owner == agent_id:
+                            self._turns[key] = (owner, time.monotonic())  # wait as long again
                     logger.info(f"Agent {agent_id} restarted successfully by watchdog")
 
                     # Record audit log (fire-and-forget)

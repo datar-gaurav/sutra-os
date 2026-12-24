@@ -17,7 +17,7 @@ from app.core.code_executor import (
     cancel_everywhere,
     get_executor,
 )
-from app.core.security import get_current_user
+from app.core.security import Caller, get_caller, get_current_user
 from app.db.session import get_db
 from app.models.forge import ForgeRequest, ForgeStatus
 from app.models.user import User
@@ -33,7 +33,7 @@ class ForgeCreateRequest(BaseModel):
     repo_url: str
     description: str
     llm_provider: str = "groq"
-    llm_model: str = "qwen/qwen3-32b"
+    llm_model: str = "qwen/qwen3.8-27b"
     auto_approve_plan: bool = False
 
 
@@ -104,6 +104,7 @@ async def create_forge_request(
     payload: ForgeCreateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    caller: Caller = Depends(get_caller),
 ):
     """Create a new forge request and add it to the queue.
 
@@ -113,6 +114,8 @@ async def create_forge_request(
     """
     from app.core.forge_engine import make_branch_name, workspace_for
 
+    if payload.auto_approve_plan and caller.via == "api_key":
+        raise HTTPException(403, "A person has to approve the plan, so an API key can't skip that.")
     req = ForgeRequest(
         title=payload.description[:80],
         description=payload.description,
@@ -211,9 +214,11 @@ async def stream_forge_log(
 async def approve_plan(
     forge_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    caller: Caller = Depends(get_caller),
 ):
     """Approve the implementation plan and trigger coding execution."""
+    if caller.via == "api_key":
+        raise HTTPException(status_code=403, detail="Only a signed-in person or a screen you allowed can approve this.")
     req = await db.get(ForgeRequest, forge_id)
     if not req:
         raise HTTPException(status_code=404, detail="ForgeRequest not found")

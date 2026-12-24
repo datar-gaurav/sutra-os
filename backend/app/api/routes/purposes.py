@@ -37,6 +37,14 @@ async def create_purpose(
     return purpose
 
 
+@router.get("/check")
+async def check_models(db: AsyncSession = Depends(get_db)):
+    """Asks each provider whether it still offers the models that agents and purposes use."""
+    from app.core.model_check import check
+
+    return await check(db)
+
+
 @router.get("/{purpose_id}", response_model=LLMPurposeResponse)
 async def get_purpose(purpose_id: str, db: AsyncSession = Depends(get_db)):
     """Get a single purpose."""

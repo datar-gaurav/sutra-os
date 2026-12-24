@@ -31,10 +31,11 @@ import httpx
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage
 
 from app.config import settings
+from app.core.outside import found_in_question, CLI_PROVIDERS, said_by_user  # noqa: F401
+from app.core.redact import redact_text
 
 logger = logging.getLogger(__name__)
 
-CLI_PROVIDERS = frozenset({"claude_code", "codex"})
 
 # Aliases the Claude Code CLI accepts; full model ids (claude-sonnet-…) also work.
 CLAUDE_CODE_MODELS = ["sonnet", "opus", "haiku", "opusplan"]
@@ -46,10 +47,43 @@ _USAGE_LIMIT_RE = re.compile(
 _LOGIN_RE = re.compile(r"log ?in|logged in|authenticat|/login|unauthorized|\b401\b", re.I)
 
 
+CHAT_SECONDS = 300  # as scripts/chat_worker allows
+
+
+def chat_only() -> bool:
+    """They can only answer. Anything but the exact word "agent" means this."""
+    return settings.cli_agents_mode != "agent"
+
+
+def _worker() -> tuple[str, str, str]:
+    """(address, token, the setting's name)."""
+    url, token, name = (
+        (settings.chat_worker_url, settings.chat_worker_token, "CHAT_WORKER") if chat_only()
+        else (settings.fleet_worker_url, settings.fleet_worker_token, "FLEET_WORKER"))
+    return (url or "").strip().rstrip("/"), (token or "").strip(), name
+
+
+def question_only(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """The conversation as the two said it: without memories and whatever else Sutra added, and without credentials."""
+    kept: list[BaseMessage] = []
+    for m in messages:
+        if isinstance(m, HumanMessage):
+            kept.append(HumanMessage(content=redact_text(said_by_user(m)[0])))
+        elif isinstance(m, AIMessage) and _text_of(m.content).strip():
+            kept.append(AIMessage(content=redact_text(_text_of(m.content))))
+    return kept
+
+
 class CliAgentError(RuntimeError):
-    """A CLI agent turn failed. Messages are phrased so the orchestrator's
-    retriable-error check (``rate limit`` / ``not available`` / ``capacity``)
-    sends the turn to the next purpose slot when that makes sense."""
+    """A CLI agent turn failed.
+
+    ``unavailable``: the agent did nothing, so another model may take the turn.
+    After a tool it may have changed files, and the turn must not be repeated.
+    """
+
+    def __init__(self, message: str, unavailable: bool = False):
+        super().__init__(message)
+        self.unavailable = unavailable
 
 
 # Backwards-compatible name from the Claude-only version.
@@ -141,10 +175,16 @@ class _Run:
     tokens: int = 0
     end: dict = field(default_factory=dict)
     finished: bool = False              # the CLI reported a final result
+    acted: bool = False                 # it used a tool, so it may have changed something
 
 
 class CliAgentExecutor:
     """Executor-shaped wrapper around one CLI agent turn on the host."""
+
+    @property
+    def acts_outside_graph(self) -> bool:
+        """As a command-line agent it edits files itself, so a turn is never retried."""
+        return not chat_only()
 
     provider = ""
     label = ""
@@ -172,6 +212,11 @@ class CliAgentExecutor:
     # ── request ──────────────────────────────────────────────────────────────
 
     def _request_body(self, messages: list[BaseMessage]) -> dict:
+        if chat_only():
+            _, prompt = render_prompt(question_only(messages))
+            if found := found_in_question(prompt):
+                raise CliAgentError(f"Not sent to {self.label}: the question contains {', '.join(found)}.")
+            return {"prompt": prompt, "system_prompt": redact_text(self.system_prompt.strip()), "model": self.model}
         extra_system, prompt = render_prompt(messages)
         system = "\n\n".join(p for p in (self.system_prompt.strip(), extra_system) if p)
         return {
@@ -185,18 +230,18 @@ class CliAgentExecutor:
 
     async def _raw_events(self, messages: list[BaseMessage]) -> AsyncIterator[dict]:
         """Yield the worker's NDJSON events. Raises CliAgentError on failure."""
-        url = (settings.fleet_worker_url or "").strip().rstrip("/")
-        token = (settings.fleet_worker_token or "").strip()
+        url, token, name = _worker()
         if not url or not token:
             raise CliAgentError(
-                f"{self.label} not available: set FLEET_WORKER_URL and FLEET_WORKER_TOKEN "
-                "so Sutra can reach the host Fleet worker."
+                f"{self.label} not available: set {name}_URL and {name}_TOKEN "
+                "so Sutra can reach the worker on this Mac.", unavailable=True,
             )
-        timeout = httpx.Timeout(connect=5.0, read=float(self.timeout_sec) + 60, write=30.0, pool=5.0)
+        endpoint = self.endpoint.replace("/exec/", "/chat/") if chat_only() else self.endpoint
+        timeout = httpx.Timeout(connect=5.0, read=float(CHAT_SECONDS if chat_only() else self.timeout_sec) + 60, write=30.0, pool=5.0)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 async with client.stream(
-                    "POST", f"{url}{self.endpoint}",
+                    "POST", f"{url}{endpoint}",
                     headers={"Authorization": f"Bearer {token}"},
                     json=self._request_body(messages),
                 ) as resp:
@@ -207,9 +252,9 @@ class CliAgentExecutor:
                         except Exception:
                             pass
                         if resp.status_code == 404:
-                            detail += (f" — the Fleet worker is too old; restart it (./start.sh) "
-                                       f"to load {self.endpoint}")
-                        raise CliAgentError(f"{self.label} worker HTTP {resp.status_code}: {detail}")
+                            detail += (f" — the worker doesn't offer {endpoint}")
+                        raise CliAgentError(f"{self.label} worker HTTP {resp.status_code}: {detail}",
+                                            unavailable=resp.status_code in (404, 429, 502, 503, 504))
                     async for line in resp.aiter_lines():
                         line = line.strip()
                         if not line:
@@ -220,7 +265,8 @@ class CliAgentExecutor:
                             logger.debug(f"[{self.provider}] non-JSON line: {line[:200]}")
         except httpx.TransportError as e:
             raise CliAgentError(
-                f"{self.label} worker not available at {url} ({type(e).__name__}: {e})"
+                f"{self.label} worker not available at {url} ({type(e).__name__}: {e})",
+                unavailable=isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)),
             ) from e
 
     async def _framed(self, messages: list[BaseMessage], run: _Run) -> AsyncIterator[dict]:
@@ -238,6 +284,7 @@ class CliAgentExecutor:
         messages = list(inputs.get("messages", []))
         run = _Run()
         async for ev in self._translate(self._framed(messages, run), run):
+            run.acted = run.acted or ev["event"] == "on_tool_start"
             yield ev
 
         reply, suffix = self._finish(run, config)
@@ -270,18 +317,20 @@ class CliAgentExecutor:
 
         if run.error:
             if _USAGE_LIMIT_RE.search(run.error):
-                raise CliAgentError(f"{self.label} rate limit (subscription usage limit): {run.error[:300]}")
+                raise CliAgentError(f"{self.label} rate limit (subscription usage limit): {run.error[:300]}", unavailable=not run.acted)
             if _LOGIN_RE.search(run.error):
-                raise CliAgentError(f"{self.label} not available: {self._login_hint()} ({run.error[:200]})")
+                raise CliAgentError(f"{self.label} not available: {self._login_hint()} ({run.error[:200]})",
+                                    unavailable=not run.acted)
             raise CliAgentError(f"{self.label} error{f' ({run.error_kind})' if run.error_kind else ''}: "
                                 f"{run.error[:400]}")
 
         if not run.finished:
             tail = end.get("stderr_tail") or "no output"
             if _USAGE_LIMIT_RE.search(tail):
-                raise CliAgentError(f"{self.label} rate limit (subscription usage limit): {tail[-300:]}")
+                raise CliAgentError(f"{self.label} rate limit (subscription usage limit): {tail[-300:]}", unavailable=not run.acted)
             if _LOGIN_RE.search(tail):
-                raise CliAgentError(f"{self.label} not available: {self._login_hint()} ({tail[-200:]})")
+                raise CliAgentError(f"{self.label} not available: {self._login_hint()} ({tail[-200:]})",
+                                    unavailable=not run.acted)
             raise CliAgentError(f"{self.label} exited {end.get('exit_code')} without a result: {tail[-400:]}")
 
         for cb in (config or {}).get("callbacks") or []:
@@ -495,8 +544,7 @@ def build_cli_executor(provider: str, agent_id: str, model: str, system_prompt: 
 
 async def fetch_codex_models() -> list[dict]:
     """Models the host's Codex login offers (via the Fleet worker). [] when unreachable."""
-    url = (settings.fleet_worker_url or "").strip().rstrip("/")
-    token = (settings.fleet_worker_token or "").strip()
+    url, token, _ = _worker()
     models: list[dict] = [{"id": "default", "name": "Default (Codex config)"}]
     if not url or not token:
         return models

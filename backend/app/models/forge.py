@@ -39,7 +39,7 @@ class ForgeRequest(Base, TimestampMixin):
 
     # Execution config — any LLM provider + model
     llm_provider: Mapped[str] = mapped_column(String(50), nullable=False, default="groq")
-    llm_model: Mapped[str] = mapped_column(String(100), nullable=False, default="qwen/qwen3-32b")
+    llm_model: Mapped[str] = mapped_column(String(100), nullable=False, default="qwen/qwen3.8-27b")
 
     # Auto-approve plan (skip awaiting_plan_approval step)
     auto_approve_plan: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

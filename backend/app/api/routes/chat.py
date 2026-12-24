@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
@@ -11,8 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import ChatRequest, ChatResponse
 from app.composed_agents.runner import run_once as composed_run_once
+from app.core import action_policy, desktop
+from app.core.execution_profile import agent_is_private, allowed_tool_ids, profile_scope, tool_limit, turn_allowlist
+from app.core.model_choice import about_reply, first_choice
+from app.core.redact import redact, redact_text
+from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
+from app.core.system_settings import sys_settings
+from app.core.thinking import VOICE, request_kind
 from app.core.agent_manager import agent_manager
-from app.core.conversation_window import get_windowed_history
+from app.core.conversation_window import PrivateConversation, get_windowed_history
 from app.core.orchestrator import orchestrator
 from app.config import settings
 from app.core.rate_limiter import limiter
@@ -23,6 +31,35 @@ from app.models.conversation import Conversation, Message
 from app.models.guardrail_event import GuardrailEvent
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+@contextmanager
+def _turn_options(payload: ChatRequest, untrusted: bool = False):
+    """What the request asks of its turn: how it was entered and which tools it may call."""
+    kind = request_kind(VOICE) if payload.input_mode == "voice" else nullcontext()
+    origin = action_policy.SPOKEN if payload.input_mode == "voice" else action_policy.TYPED
+    if untrusted:  # another agent's text is in this conversation
+        origin = action_policy.AUTONOMOUS
+    with kind, action_policy.origin_scope(origin), action_policy.enforced_scope(untrusted), tool_limit(turn_allowlist(payload.input_mode, payload.tool_allowlist)):
+        yield
+
+
+@router.get("/capabilities")
+async def chat_capabilities(agent_id: str, db: AsyncSession = Depends(get_db)):
+    """What a chat request can ask for, and how this agent runs. Lets a client refuse instead of guess."""
+    info = agent_manager.get_info(agent_id)
+    tools = allowed_tool_ids(list(info.get("enabled_tools") or []), info) if info else []
+    provider, model = await first_choice(info, info.get("purpose_id"), db) if info else (None, None)
+    return {
+        "provider": provider, "model": model,  # the first choice; a turn says if it gets another
+        "tool_allowlist": True,
+        "input_modes": ["text", "voice"],
+        "running": info is not None,
+        "private": agent_is_private(info) if info else None,
+        "tools": tools,
+        "voice_cloud_allowed": sys_settings.get("voice_cloud_allowed") is True,
+        "voice_desktop": desktop.enabled() and {"desktop_dry_run", "desktop_act"} <= set(tools),
+    }
 
 
 async def _log_bg_error(exc: Exception, agent_id: str | None, task: str) -> None:
@@ -43,7 +80,10 @@ async def _auto_extract_memories(
     project_id: str | None = None,
     conversation_id: str | None = None,
 ):
-    """Background task: extract and persist key facts from a conversation exchange."""
+    """Background task: extract and persist key facts from a conversation exchange.
+
+    Used when memory_extraction_mode is "immediate".
+    """
     try:
         from app.core.memory_service import memory_service
         async with async_session_factory() as db:
@@ -171,7 +211,7 @@ async def _chat_with_composed_agent(
     assistant_msg = Message(
         conversation_id=conversation.id,
         role="assistant",
-        content=output,
+        content=redact_text(output),
     )
     db.add(assistant_msg)
     await db.flush()
@@ -195,6 +235,8 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     agent = await db.get(Agent, payload.agent_id)
     if not agent:
         composed = await db.get(ComposedAgent, payload.agent_id)
+        if composed is not None and turn_allowlist(payload.input_mode, payload.tool_allowlist) is not None:
+            raise HTTPException(status_code=422, detail="Composed agents can't limit their tools")
         if composed is not None:
             return await _chat_with_composed_agent(composed, payload, db)
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -221,7 +263,8 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     # Get or create conversation
     if payload.conversation_id:
         conversation = await db.get(Conversation, payload.conversation_id)
-        if not conversation:
+        # Another agent's conversation may hold what this agent must not see.
+        if not conversation or conversation.agent_id != payload.agent_id:
             raise HTTPException(status_code=404, detail="Conversation not found")
     else:
         conversation = Conversation(
@@ -242,9 +285,14 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     )
     db.add(user_msg)
     await db.flush()
+    await save_explicit_fact(db, agent, payload.message, conversation.id)
 
     # Load chat history (windowed — summary + recent messages for long conversations)
-    chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
+    try:
+        with profile_scope(agent_is_private(agent)):
+            chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
+    except PrivateConversation as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
 
     # Prepend switch notice to message if project changed
     effective_message = payload.message
@@ -256,28 +304,30 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
     current_conversation_id.set(str(conversation.id))
 
     # Route to agent (pass db for memory injection)
-    result = await orchestrator.route_message(
-        agent_id=payload.agent_id,
-        message=effective_message,
-        chat_history=chat_history,
-        db=db,
-        purpose_override_id=payload.purpose_override_id,
-    )
+    with _turn_options(payload, conversation.untrusted):
+        result = await orchestrator.route_message(
+            agent_id=payload.agent_id,
+            message=effective_message,
+            chat_history=chat_history,
+            db=db,
+            purpose_override_id=payload.purpose_override_id,
+        )
 
     # Save assistant response
     assistant_msg = Message(
         conversation_id=conversation.id,
         role="assistant",
-        content=result["output"],
-        tool_calls={"steps": result.get("intermediate_steps", [])} if result.get("intermediate_steps") else None,
+        content=redact_text(result["output"]),
+        tool_calls=about_reply(result.get("intermediate_steps"), result.get("model")),
     )
     db.add(assistant_msg)
     await db.flush()
     await db.refresh(assistant_msg)
 
-    # Fire-and-forget: auto-extract memories from this exchange
-    asyncio.create_task(
-        _auto_extract_memories(
+    if not result.get("error") and await after_turn(
+        db, agent, payload.message, result["output"], conversation.id, active_project_id
+    ):
+        extract_now(_auto_extract_memories(
             agent_id=payload.agent_id,
             user_message=payload.message,
             assistant_response=result["output"],
@@ -285,8 +335,7 @@ async def chat(request: Request, payload: ChatRequest, db: AsyncSession = Depend
             llm_model=agent.llm_model,
             project_id=active_project_id,
             conversation_id=conversation.id,
-        )
-    )
+        ))
 
     return ChatResponse(
         conversation_id=conversation.id,
@@ -326,7 +375,8 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     # Get or create conversation
     if payload.conversation_id:
         conversation = await db.get(Conversation, payload.conversation_id)
-        if not conversation:
+        # Another agent's conversation may hold what this agent must not see.
+        if not conversation or conversation.agent_id != payload.agent_id:
             raise HTTPException(status_code=404, detail="Conversation not found")
     else:
         conversation = Conversation(
@@ -347,11 +397,16 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     )
     db.add(user_msg)
     await db.flush()
+    await save_explicit_fact(db, agent, payload.message, conversation.id)
 
     # Load chat history (windowed — summary + recent messages for long conversations)
-    chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
+    try:
+        with profile_scope(agent_is_private(agent)):
+            chat_history = await get_windowed_history(db, conversation.id, exclude_last=True)
+    except PrivateConversation as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
 
-    conversation_id = conversation.id
+    conversation_id, untrusted = conversation.id, conversation.untrusted
     agent_id = payload.agent_id
     user_message = payload.message
     if switch_notice:
@@ -366,8 +421,14 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
     await db.commit()
 
     async def event_generator():
+        with _turn_options(payload, untrusted):
+            async for event in _events():
+                yield event
+
+    async def _events():
         full_response = ""
         intermediate_steps = []
+        used = None
 
         # Send conversation ID first
         yield f"data: {json.dumps({'type': 'meta', 'conversation_id': conversation_id})}\n\n"
@@ -385,20 +446,28 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
         ):
             if chunk["type"] == "token":
                 full_response += chunk["content"]
+            elif chunk["type"] == "fallback":
+                full_response = ""  # the next model starts the answer again
+            elif chunk["type"] == "model":
+                used = chunk
             elif chunk["type"] == "tool_start":
                 intermediate_steps.append(chunk)
             yield f"data: {json.dumps(chunk)}\n\n"
 
         # Save assistant message with a fresh session
+        extract_immediately = False
         try:
             async with async_session_factory() as save_db:
                 assistant_msg = Message(
                     conversation_id=conversation_id,
                     role="assistant",
-                    content=full_response,
-                    tool_calls={"steps": intermediate_steps} if intermediate_steps else None,
+                    content=redact_text(full_response),
+                    tool_calls=about_reply(intermediate_steps, used),
                 )
                 save_db.add(assistant_msg)
+                extract_immediately = await after_turn(
+                    save_db, agent, payload.message, full_response, conversation_id, active_project_id
+                )
                 await save_db.commit()
         except Exception as e:
             import logging
@@ -406,9 +475,8 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
 
         yield f"data: {json.dumps({'type': 'complete', 'content': full_response})}\n\n"
 
-        # Fire-and-forget: auto-extract memories
-        asyncio.create_task(
-            _auto_extract_memories(
+        if extract_immediately:
+            extract_now(_auto_extract_memories(
                 agent_id=agent_id,
                 user_message=payload.message,
                 assistant_response=full_response,
@@ -416,8 +484,7 @@ async def chat_stream(request: Request, payload: ChatRequest, db: AsyncSession =
                 llm_model=agent.llm_model,
                 project_id=active_project_id,
                 conversation_id=conversation_id,
-            )
-        )
+            ))
 
     return StreamingResponse(
         event_generator(),

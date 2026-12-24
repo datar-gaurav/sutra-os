@@ -76,21 +76,7 @@ async def _get_agent_by_name(name: str) -> Agent | None:
 async def _ensure_running(agent: Agent) -> None:
     if agent_manager.is_running(agent.id):
         return
-    await agent_manager.start_agent({
-        "id": agent.id,
-        "name": agent.name,
-        "system_prompt": agent.system_prompt,
-        "purpose_id": agent.purpose_id,
-        "llm_provider": agent.llm_provider,
-        "llm_model": agent.llm_model,
-        "temperature": agent.temperature,
-        "max_tokens": agent.max_tokens,
-        "enabled_tools": agent.enabled_tools or [],
-        "secondary_provider": agent.secondary_provider,
-        "secondary_model": agent.secondary_model,
-        "fallback_provider": agent.fallback_provider,
-        "fallback_model": agent.fallback_model,
-    })
+    await agent_manager.start_agent(agent_manager.config_of(agent))
 
 
 async def _invoke_critic(critic: Agent, prompt: str) -> dict:

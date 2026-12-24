@@ -32,6 +32,10 @@ class AgentTrigger(Base, TimestampMixin):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     trigger_type: Mapped[str] = mapped_column(String(20), nullable=False, default=TriggerType.manual.value)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Actions of its agents need approval. Rows from before S3 have false (db_migrations.py).
+    enforce_approvals: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Who is asked for approvals; see core/automations.py
+    owner_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
     # For schedule triggers
     cron_expression: Mapped[str | None] = mapped_column(String(100), nullable=True)

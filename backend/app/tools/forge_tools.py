@@ -21,14 +21,14 @@ def create_forge_tools(creator_user_id: str | None = None):
     """Return forge tool instances bound to the given user."""
 
     @tool
-    async def forge_start(repo_url: str, description: str, llm_provider: str = "groq", llm_model: str = "qwen/qwen3-32b") -> str:
+    async def forge_start(repo_url: str, description: str, llm_provider: str = "groq", llm_model: str = "qwen/qwen3.8-27b") -> str:
         """Start a new forge request: clone the repo, generate an implementation plan.
 
         Args:
             repo_url: GitHub repository in 'owner/repo' format (e.g. 'acme/my-app').
             description: Full natural-language description of the feature to implement.
             llm_provider: LLM provider to use for coding (default: 'groq'). E.g. 'openai', 'anthropic', 'google', 'groq'.
-            llm_model: LLM model to use for coding (default: 'qwen/qwen3-32b').
+            llm_model: LLM model to use for coding (default: 'qwen/qwen3.8-27b').
         """
         from app.db.session import async_session_factory
         from app.models.forge import ForgeRequest, ForgeStatus

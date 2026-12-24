@@ -22,14 +22,14 @@ INDEXES = [
     # Memories — agent-scoped queries
     "CREATE INDEX IF NOT EXISTS idx_memories_agent_created ON memories (agent_id, created_at DESC)",
 
-    # Usage records (if table exists)
-    "CREATE INDEX IF NOT EXISTS idx_usage_agent_created ON usage_records (agent_id, created_at DESC)",
+    # Usage of models
+    "CREATE INDEX IF NOT EXISTS idx_usage_created ON model_usages (created_at DESC)",
 
     # Tasks — assignee lookups
     "CREATE INDEX IF NOT EXISTS idx_tasks_assignee_status ON tasks (assignee_agent_id, status)",
 
     # Audit log — time-range queries
-    "CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log (created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs (created_at DESC)",
 
     # Conversations — agent listing
     "CREATE INDEX IF NOT EXISTS idx_conversations_agent_updated ON conversations (agent_id, updated_at DESC)",
@@ -47,7 +47,8 @@ async def ensure_indexes(db: AsyncSession) -> int:
     created = 0
     for idx_sql in INDEXES:
         try:
-            await db.execute(text(idx_sql))
+            async with db.begin_nested():  # or one missing table would stop all that follow
+                await db.execute(text(idx_sql))
             created += 1
         except Exception as e:
             # Some tables may not exist yet — that's fine

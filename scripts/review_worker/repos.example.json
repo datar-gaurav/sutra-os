@@ -1,0 +1,17 @@
+{
+  "powerdial": {
+    "path": "~/Coding/git/powerdial",
+    "image": "node:24-slim",
+    "test": ["npm", "test"]
+  },
+  "sutra-os": {
+    "path": "~/Coding/git/sutra-os",
+    "image": "sutra-os-backend:latest",
+    "hide": ["/app"],
+    "folder": "backend",
+    "test": ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore"],
+    "env": {"PYTHONPATH": "."},
+    "services": ["postgres", "redis"],
+    "limits": {"seconds": 1800}
+  }
+}

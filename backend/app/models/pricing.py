@@ -29,9 +29,11 @@ DEFAULT_PRICING: list[tuple[str, str, float, float]] = [
     ("google", "gemini-2.0-flash",       0.0001,  0.0004),
     ("google", "gemini-2.5-pro",         0.00125, 0.010),
     # Groq
-    ("groq", "llama-3.3-70b-versatile",  0.00059, 0.00079),
-    ("groq", "llama-3.1-8b-instant",     0.00005, 0.00008),
-    ("groq", "mixtral-8x7b-32768",       0.00024, 0.00024),
+    ("groq", "qwen/qwen3.8-27b",         0.0008,  0.004),
+    ("groq", "openai/gpt-oss-120b",      0.00015, 0.0006),
+    ("groq", "openai/gpt-oss-20b",       0.000075, 0.0003),
+    ("nvidia_nim", "qwen/qwen4-35b-a3b", 0.0,     0.0),
+    ("openrouter", "openrouter/free",    0.0,     0.0),
     # Default wildcard (very cheap estimate for unknown models)
     ("*", "*", 0.001, 0.002),
 ]

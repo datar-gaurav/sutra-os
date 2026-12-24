@@ -99,6 +99,8 @@ class Agent(Base, TimestampMixin):
 
     # Execution budget per single invocation (0 = unlimited)
     max_tool_calls_per_run: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Tokens one request may use; 0 takes Settings' turn_token_budget (app/core/turn_budget.py).
+    max_tokens_per_run: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     # Daily token budget across all invocations (0 = unlimited)
     max_tokens_per_day: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -116,6 +118,13 @@ class Agent(Base, TimestampMixin):
     # Per-channel voice opt-in (D3 — configurable per agent + channel)
     telegram_voice_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     web_voice_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    # ── Privacy (S1) — see app/core/execution_profile.py ───────────────────────
+    execution_profile: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="standard", server_default="standard"
+    )
+    # Overrides of the profile's default capabilities, e.g. {"agent_delegation": true}
+    capabilities: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # Metadata
     metadata_: Mapped[dict] = mapped_column("metadata", JSON, nullable=True, default=dict)

@@ -1,4 +1,5 @@
 """Telegram Bot integration using python-telegram-bot."""
+import hashlib
 import logging
 import re
 import asyncio
@@ -22,13 +23,25 @@ from sqlalchemy import select
 FORGE_FEEDBACK = 1
 
 from app.config import settings
+from app.core.execution_profile import agent_is_private
+from app.core.memory_extraction import after_turn, extract_now, save_explicit_fact
 from app.core.agent_manager import agent_manager
 from app.core.orchestrator import orchestrator
+from app.core.thinking import VOICE, request_kind
 from app.db.session import async_session_factory
 from app.models.conversation import Conversation, Message
 from app.core.conversation_window import get_windowed_history
 
 logger = logging.getLogger(__name__)
+
+
+def _usable(token: str) -> str:
+    """Nothing instead of a token that became known. Everything that reaches Telegram asks here first."""
+    blocked = {b.strip().lower() for b in settings.telegram_blocked_tokens.split(",") if b.strip()}
+    if token and hashlib.sha256(token.strip().encode()).hexdigest() in blocked:
+        logger.warning("Telegram is off: its bot token became known. Enter a new one from BotFather in Settings, then restart.")
+        return ""
+    return token
 
 
 async def get_telegram_bot_token() -> str:
@@ -40,10 +53,10 @@ async def get_telegram_bot_token() -> str:
         async with async_session_factory() as db:
             row = await db.get(EnvVar, "TELEGRAM_BOT_TOKEN")
             if row and row.value:
-                return decrypt_secret(row.value)
+                return _usable(decrypt_secret(row.value))
     except Exception:
         pass
-    return settings.telegram_bot_token
+    return _usable(settings.telegram_bot_token)
 
 def escape_markdown(text: str | Any) -> str:
     """Escape Telegram MarkdownV2 special characters.
@@ -163,6 +176,7 @@ async def _route_with_history(
         # Route to agent with history and db (enables memory injection)
         response = await orchestrator.route_message(
             agent_id=agent_id,
+            reply_channel="Telegram",
             message=message,
             chat_history=chat_history,
             db=db,
@@ -184,12 +198,22 @@ async def _route_with_history(
         # Update conversation timestamp
         conversation.updated_at = datetime.now(timezone.utc)
         conv_id = conversation.id
+        extract_immediately = False
+        from app.models.agent import Agent
+
+        agent_row = await db.get(Agent, agent_id)
+        if agent_row and not response.get("error"):
+            await save_explicit_fact(db, agent_row, message, conv_id)
+            extract_immediately = await after_turn(
+                db, agent_row, message, response["output"], conv_id, project_id
+            )
         await db.commit()
 
-    # Fire-and-forget: auto-extract memories
+    if not extract_immediately:
+        return response
     try:
         info = agent_manager.get_info(agent_id) or {}
-        asyncio.create_task(_auto_extract_memories_bg(
+        extract_now(_auto_extract_memories_bg(
             agent_id=agent_id,
             user_message=message,
             assistant_response=response["output"],
@@ -776,6 +800,14 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
         )
         return
 
+    # Text to a private agent is refused later, but a recording must not even
+    # be transcribed: that can use a cloud service.
+    if agent_is_private(agent_manager.get_info(agent_id) or {}):
+        await update.message.reply_text(
+            "This agent is private to its machine and can't be used through Telegram."
+        )
+        return
+
     # Acknowledge so the user sees activity while we transcribe
     ack = await update.message.reply_text(
         "🎤 Transcribing\\.\\.\\.", parse_mode="MarkdownV2"
@@ -846,9 +878,10 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
     )
     project_id = context.chat_data.get("project_id") if context.chat_data else None
     try:
-        response = await _route_with_history(
-            agent_id, agent_name, transcript, chat_id, project_id=project_id
-        )
+        with request_kind(VOICE):
+            response = await _route_with_history(
+                agent_id, agent_name, transcript, chat_id, project_id=project_id
+            )
         reply_text = response["output"]
     except Exception as e:
         logger.error("Telegram voice route error: %s", e)
@@ -1106,7 +1139,6 @@ async def _telegram_forge_plan(
 
     keyboard = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✅ Approve & Code", callback_data=f"forge_plan_{forge_id}_approve"),
             InlineKeyboardButton("✏️ Suggest Changes", callback_data=f"forge_plan_{forge_id}_feedback"),
             InlineKeyboardButton("❌ Cancel", callback_data=f"forge_plan_{forge_id}_cancel"),
         ]
@@ -1117,6 +1149,10 @@ async def _telegram_forge_plan(
         text=text, parse_mode="MarkdownV2",
         reply_markup=keyboard,
     )
+
+
+# Telegram can reject but not approve: its messages can come from a stolen or shared phone.
+_NOT_HERE = "🔒 Approve this in Sutra on your Mac\\. Telegram can only reject\\."
 
 
 async def forge_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1160,10 +1196,8 @@ async def forge_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         return FORGE_FEEDBACK
 
     if action == "approve":
-        if stage == "plan":
-            await _approve_forge_plan(forge_id, query, context)
-        else:
-            await _approve_forge_merge(forge_id, query, context)
+        # From a message sent before S3; new ones have no such button.
+        await query.edit_message_text(_NOT_HERE, parse_mode="MarkdownV2")
 
 
 async def forge_feedback_text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1217,7 +1251,6 @@ async def forge_feedback_text_handler(update: Update, context: ContextTypes.DEFA
     )
     keyboard = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✅ Approve & Code", callback_data=f"forge_plan_{forge_id}_approve"),
             InlineKeyboardButton("✏️ Suggest Changes", callback_data=f"forge_plan_{forge_id}_feedback"),
             InlineKeyboardButton("❌ Cancel", callback_data=f"forge_plan_{forge_id}_cancel"),
         ]
@@ -1235,226 +1268,31 @@ async def forge_feedback_text_handler(update: Update, context: ContextTypes.DEFA
     return ConversationHandler.END
 
 
-async def _approve_forge_plan(forge_id: str, query, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Kick off coding after plan approval."""
-    await query.edit_message_text("⚙️ Plan approved\\! Starting coding engine\\.\\.\\.", parse_mode="MarkdownV2")
+async def _approval_chat(agent_id: str | None) -> str | None:
+    """Where questions of this agent go: its own chat or the default one.
 
-    from app.db.session import async_session_factory
-    from app.models.forge import ForgeRequest, ForgeStatus
-
-    async with async_session_factory() as db:
-        req = await db.get(ForgeRequest, forge_id)
-        if not req:
-            return
-        req.status = ForgeStatus.coding.value
-        chat_id = req.telegram_chat_id
-        await db.commit()
-
-    asyncio.create_task(_telegram_forge_code_and_pr(forge_id, chat_id, context))
-
-
-async def _approve_forge_merge(forge_id: str, query, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Merge the PR after merge approval."""
-    await query.edit_message_text("🔀 Merging PR\\.\\.\\.", parse_mode="MarkdownV2")
-
-    from app.db.session import async_session_factory
-    from app.models.forge import ForgeRequest, ForgeStatus, DeployMode
-    from app.core.forge_engine import auto_deploy, cleanup_workspace, workspace_for
-    from pathlib import Path
+    ``telegram_enabled`` doesn't matter: an agent may have a chat for these only.
+    """
+    from app.models.agent import Agent
 
     async with async_session_factory() as db:
-        req = await db.get(ForgeRequest, forge_id)
-        if not req or not req.pr_number:
-            await query.edit_message_text("⚠️ No PR found for this request\\.", parse_mode="MarkdownV2")
-            return
-
-        try:
-            from github import Github
-            from app.config import settings
-            from app.core.env_utils import get_secret
-            gh = Github(await get_secret("GITHUB_TOKEN", settings.github_token or ""))
-            repo = gh.get_repo(req.repo_url)
-            pr = repo.get_pull(req.pr_number)
-            pr.merge(commit_message=f"Merge Sutra Forge PR: {req.title}")
-        except Exception as e:
-            req.status = ForgeStatus.failed.value
-            req.error_log = str(e)
-            await db.commit()
-            await query.edit_message_text(
-                f"❌ Merge failed: {escape_markdown(str(e))}", parse_mode="MarkdownV2"
-            )
-            return
-
-        if req.deploy_mode == DeployMode.auto.value:
-            req.status = ForgeStatus.deploying.value
-            await db.commit()
-            chat_id = req.telegram_chat_id
-            await _application.bot.send_message(
-                chat_id=chat_id,
-                text="🚀 Auto\\-deploying\\.\\.\\.", parse_mode="MarkdownV2",
-            )
-            async for event in auto_deploy():
-                if event["event"] == "error":
-                    req.status = ForgeStatus.failed.value
-                    req.error_log = event["message"]
-                    await db.commit()
-                    await _application.bot.send_message(
-                        chat_id=chat_id,
-                        text=f"❌ Deploy failed: {escape_markdown(event['message'])}",
-                        parse_mode="MarkdownV2",
-                    )
-                    return
-
-        ws = Path(req.workspace_path) if req.workspace_path else workspace_for(forge_id)
-        cleanup_workspace(ws)
-        req.status = ForgeStatus.completed.value
-        await db.commit()
-
-    await query.edit_message_text(
-        f"🎉 *Done\\!* PR merged and forge request completed\\.",
-        parse_mode="MarkdownV2",
-    )
+        agent = await db.get(Agent, agent_id) if agent_id else None
+    return str((agent and agent.telegram_chat_id) or settings.telegram_default_chat_id or "").strip() or None
 
 
-async def _telegram_forge_code_and_pr(
-    forge_id: str, chat_id: str, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    """Background: run coding engine, commit, push, open PR, then ask for merge approval."""
-    from app.db.session import async_session_factory
-    from app.models.forge import ForgeRequest, ForgeStatus
-    from app.core.forge_engine import (
-        run_gemini_coding, run_claude_code,
-        commit_all, push_branch, workspace_for, _get_semaphore,
-    )
-    from pathlib import Path
-    from datetime import datetime, timezone
-
-    semaphore = _get_semaphore()
-
-    progress_msg = await _application.bot.send_message(
-        chat_id=chat_id, text="⚙️ Coding in progress\\.\\.\\.", parse_mode="MarkdownV2"
-    )
-    last_update = ""
-
-    async with semaphore:
-        async with async_session_factory() as db:
-            req = await db.get(ForgeRequest, forge_id)
-            if not req:
-                return
-            ws = Path(req.workspace_path) if req.workspace_path else workspace_for(forge_id)
-            engine = req.coding_engine
-            plan = req.plan
-            desc = req.description
-            branch = req.branch_name
-
-        log_entries = list(req.coding_log or [])
-        error_msg = None
-
-        stream = run_claude_code(ws, plan, desc) if engine == "claude_code" else run_gemini_coding(ws, plan, desc)
-        step = 0
-
-        async for event in stream:
-            entry = {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "event": event["event"],
-                "message": event["message"],
-            }
-            log_entries.append(entry)
-            step += 1
-
-            # Throttle Telegram updates (every 3 events)
-            if step % 3 == 0:
-                short = escape_markdown(event["message"][:100])
-                new_text = f"⚙️ *Coding* \\({step} steps\\)\\.\\.\\.\n_{short}_"
-                if new_text != last_update:
-                    try:
-                        await _application.bot.edit_message_text(
-                            chat_id=chat_id, message_id=progress_msg.message_id,
-                            text=new_text, parse_mode="MarkdownV2",
-                        )
-                        last_update = new_text
-                    except Exception:
-                        pass
-
-            async with async_session_factory() as db:
-                req2 = await db.get(ForgeRequest, forge_id)
-                if req2:
-                    req2.coding_log = log_entries
-                    await db.commit()
-
-            if event["event"] == "error":
-                error_msg = event["message"]
-                break
-
-    if error_msg:
-        async with async_session_factory() as db:
-            req3 = await db.get(ForgeRequest, forge_id)
-            if req3:
-                req3.status = ForgeStatus.failed.value
-                req3.error_log = error_msg
-                await db.commit()
-        await _application.bot.edit_message_text(
-            chat_id=chat_id, message_id=progress_msg.message_id,
-            text=f"❌ Coding failed: {escape_markdown(error_msg)}", parse_mode="MarkdownV2",
-        )
+async def notify_action_approval(approval) -> None:
+    """Say that an action waits for approval. Only the tool's name leaves the Mac, not what it would do."""
+    if not _application or not (chat_id := await _approval_chat(approval.agent_id)):
         return
-
-    # Commit + push + PR
-    await _application.bot.edit_message_text(
-        chat_id=chat_id, message_id=progress_msg.message_id,
-        text="📤 Committing and creating PR\\.\\.\\.", parse_mode="MarkdownV2",
+    name = (agent_manager.get_info(approval.agent_id) or {}).get("name", "An agent")
+    await _application.bot.send_message(
+        chat_id=int(chat_id) if chat_id.lstrip("-").isdigit() else chat_id,
+        text=f"🔔 *{escape_markdown(name)}* wants to use `{escape_markdown(approval.tool)}`\\.\n"
+             "See what it would do and approve it in Sutra on your Mac\\.",
+        parse_mode="MarkdownV2",
+        reply_markup=InlineKeyboardMarkup(
+            [[InlineKeyboardButton("❌ Reject", callback_data=f"action_{approval.id}_reject")]]),
     )
-
-    async with async_session_factory() as db:
-        req3 = await db.get(ForgeRequest, forge_id)
-        if not req3:
-            return
-        try:
-            plan_summary = (req3.plan or {}).get("summary", req3.title)
-            await commit_all(ws, f"feat: {plan_summary}\n\nGenerated by Sutra Forge")
-            await push_branch(ws, branch)
-
-            from github import Github
-            from app.config import settings
-            from app.core.env_utils import get_secret
-            gh = Github(await get_secret("GITHUB_TOKEN", settings.github_token or ""))
-            repo = gh.get_repo(req3.repo_url)
-            pr = repo.create_pull(
-                title=f"feat: {req3.title}",
-                body=f"## Summary\n{plan_summary}\n\n🤖 Generated by Sutra Forge",
-                head=branch,
-                base=repo.default_branch,
-            )
-            req3.pr_url = pr.html_url
-            req3.pr_number = pr.number
-            req3.status = ForgeStatus.awaiting_merge_approval.value
-            await db.commit()
-
-            keyboard = InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton("🔀 Merge", callback_data=f"forge_merge_{forge_id}_approve"),
-                    InlineKeyboardButton("✏️ Request Changes", callback_data=f"forge_merge_{forge_id}_feedback"),
-                    InlineKeyboardButton("❌ Close PR", callback_data=f"forge_merge_{forge_id}_cancel"),
-                ]
-            ])
-            await _application.bot.edit_message_text(
-                chat_id=chat_id, message_id=progress_msg.message_id,
-                text=(
-                    f"✅ *PR \\#{pr.number} ready\\!*\n"
-                    f"{escape_markdown(pr.html_url)}\n\n"
-                    f"What would you like to do?"
-                ),
-                parse_mode="MarkdownV2",
-                reply_markup=keyboard,
-            )
-        except Exception as e:
-            req3.status = ForgeStatus.failed.value
-            req3.error_log = str(e)
-            await db.commit()
-            await _application.bot.edit_message_text(
-                chat_id=chat_id, message_id=progress_msg.message_id,
-                text=f"❌ PR creation failed: {escape_markdown(str(e))}", parse_mode="MarkdownV2",
-            )
 
 
 async def notify_approval_via_telegram(
@@ -1465,29 +1303,12 @@ async def notify_approval_via_telegram(
     risk_level: str,
     agent_id: str,
 ):
-    """Send an approval request notification to Telegram with inline approve/reject buttons."""
+    """Send an approval request notification to Telegram with a reject button. Approving needs Sutra itself."""
     global _application
     if not _application or not _application.bot:
         return
 
-    # Determine which chat to notify: agent's telegram_chat_id or default
-    # Note: we check telegram_chat_id regardless of telegram_enabled — an agent
-    # might have a chat_id for receiving approval notifications even if it doesn't
-    # listen for incoming Telegram messages.
-    chat_id = None
-    try:
-        from app.models.agent import Agent
-        async with async_session_factory() as db:
-            agent = await db.get(Agent, agent_id)
-            if agent and agent.telegram_chat_id:
-                chat_id = str(agent.telegram_chat_id).strip()
-                logger.debug("Using agent %s telegram_chat_id: %r", agent_id, chat_id)
-    except Exception as e:
-        logger.debug("Failed to look up agent telegram_chat_id: %s", e)
-
-    if not chat_id:
-        chat_id = str(settings.telegram_default_chat_id).strip() if settings.telegram_default_chat_id else None
-
+    chat_id = await _approval_chat(agent_id)
     if not chat_id:
         logger.debug("No Telegram chat_id for approval notification (agent %s)", agent_id)
         return
@@ -1509,7 +1330,6 @@ async def notify_approval_via_telegram(
 
     keyboard = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✅ Approve", callback_data=f"approval_{approval_id}_approve"),
             InlineKeyboardButton("❌ Reject", callback_data=f"approval_{approval_id}_reject"),
         ]
     ])
@@ -1534,103 +1354,40 @@ async def approval_callback_handler(update: Update, context: ContextTypes.DEFAUL
     await query.answer()
     data = query.data or ""
 
-    # Parse: approval_{uuid}_approve or approval_{uuid}_reject
-    match = re.match(r"approval_([a-f0-9-]+)_(approve|reject)", data)
+    # approval_{uuid}_reject, or action_{uuid}_reject for a single action
+    match = re.fullmatch(r"(approval|action)_([a-f0-9-]+)_(approve|reject)", data)
     if not match:
         return
 
-    approval_id, action = match.group(1), match.group(2)
+    kind, approval_id, action = match.groups()
     telegram_user = update.effective_user
     telegram_user_name = telegram_user.full_name if telegram_user else "Telegram User"
 
-    from app.models.approval_request import ApprovalRequest, ApprovalStatus
+    from app.core import action_approvals, approval_requests
 
-    async with async_session_factory() as db:
-        req = await db.get(ApprovalRequest, approval_id)
-        if not req:
-            await query.edit_message_text("⚠️ Approval request not found\\.", parse_mode="MarkdownV2")
-            return
-
-        if req.status != ApprovalStatus.pending.value:
-            status_display = escape_markdown(req.status)
-            await query.edit_message_text(
-                f"ℹ️ This request is already *{status_display}*\\.",
-                parse_mode="MarkdownV2",
-            )
-            return
-
-        # Find the owner user for reviewer_user_id
-        reviewer_user_id = None
-        try:
-            from app.models.user import User
-            result = await db.execute(
-                select(User).order_by(User.created_at.asc()).limit(1)
-            )
-            owner = result.scalar_one_or_none()
-            if owner:
-                reviewer_user_id = owner.id
-        except Exception:
-            pass
-
-        if action == "approve":
-            req.status = ApprovalStatus.approved.value
-            req.reviewer_note = f"Approved via Telegram by {telegram_user_name}"
-            req.reviewer_user_id = reviewer_user_id
-            req.decided_at = datetime.now(timezone.utc)
-            await db.commit()
-
-            # Execute deferred action if present
-            if req.action_payload:
-                try:
-                    from app.api.routes.approvals import _execute_approved_action
-                    await _execute_approved_action(req, db)
-                except Exception as e:
-                    logger.error("Failed to execute approved action for %s: %s", approval_id[:8], e)
-
-            safe_title = escape_markdown(req.title)
-            await query.edit_message_text(
-                f"✅ *Approved* by {escape_markdown(telegram_user_name)}\n\n{safe_title}",
-                parse_mode="MarkdownV2",
-            )
-
-        else:  # reject
-            req.status = ApprovalStatus.rejected.value
-            req.reviewer_note = f"Rejected via Telegram by {telegram_user_name}"
-            req.reviewer_user_id = reviewer_user_id
-            req.decided_at = datetime.now(timezone.utc)
-            await db.commit()
-
-            safe_title = escape_markdown(req.title)
-            await query.edit_message_text(
-                f"❌ *Rejected* by {escape_markdown(telegram_user_name)}\n\n{safe_title}",
-                parse_mode="MarkdownV2",
-            )
-
-        # Broadcast WebSocket update
-        try:
-            from app.api.websocket import ws_manager
-            await ws_manager.broadcast({
-                "type": f"approval_{action}d",
-                "approval_id": approval_id,
-                "title": req.title,
-                "reviewer_note": req.reviewer_note,
-            })
-        except Exception:
-            pass
-
-        # Dispatch webhook
-        try:
-            from app.core.webhook_dispatcher import dispatch_webhook
-            await dispatch_webhook(f"approval.{action}d", {
-                "approval_id": approval_id,
-                "title": req.title,
-                "status": req.status,
-                "reviewer_note": req.reviewer_note,
-            })
-        except Exception:
-            pass
-
-    logger.info("Approval %s %sd via Telegram by %s", approval_id[:8], action, telegram_user_name)
+    if action == "approve":
+        await query.edit_message_text(_NOT_HERE, parse_mode="MarkdownV2")
+        return
+    asker = await (action_approvals if kind == "action" else approval_requests).agent_of(approval_id)
+    if str(update.effective_chat.id) != await _approval_chat(asker):
+        return  # not the chat these questions are sent to
+    try:
+        if kind == "action":
+            user_id = await action_approvals.user_of(approval_id)
+            rejected = await action_approvals.decide(
+                approval_id, user_id or "", False, None, via=action_approvals.TELEGRAM)
+            title = rejected.tool
+        else:
+            rejected = await approval_requests.decide(
+                approval_id, False, via=action_approvals.TELEGRAM, user_id=None,
+                note=f"Rejected via Telegram by {telegram_user_name}")
+            title = rejected.title
+    except action_approvals.Denied as e:
+        await query.edit_message_text(f"ℹ️ {escape_markdown(str(e))}", parse_mode="MarkdownV2")
+        return
+    await query.edit_message_text(
+        f"❌ *Rejected* by {escape_markdown(telegram_user_name)}\n\n{escape_markdown(title)}", parse_mode="MarkdownV2")
+    logger.info("Approval %s rejected via Telegram", approval_id[:8])
 
 
 async def start_telegram_bot():
@@ -1669,7 +1426,7 @@ async def start_telegram_bot():
         _application.add_handler(CommandHandler("newchat", newchat_handler))
         _application.add_handler(CommandHandler("forge", forge_handler))
         _application.add_handler(forge_conv_handler)
-        _application.add_handler(CallbackQueryHandler(approval_callback_handler, pattern=r"^approval_"))
+        _application.add_handler(CallbackQueryHandler(approval_callback_handler, pattern=r"^(approval|action)_"))
         _application.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), message_handler))
         _application.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, voice_message_handler))
 
@@ -1694,6 +1451,9 @@ async def start_telegram_bot():
 
 async def send_telegram_message(chat_id: str, text: str):
     """Send a message to a specific chat ID."""
+    from app.core.execution_profile import check_outbound
+
+    check_outbound("api.telegram.org")
     global _application
 
     token = await get_telegram_bot_token()

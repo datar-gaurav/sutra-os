@@ -43,12 +43,14 @@ def create_scheduling_tools(agent_id: str):
 
         Returns JSON with the trigger ID and details.
         """
+        from app.core import automations
         from app.db.session import async_session_factory
         from app.models.trigger import AgentTrigger
 
         try:
             async with async_session_factory() as db:
                 trigger = AgentTrigger(
+                    owner_user_id=automations.acting_for.get(),
                     agent_id=agent_id,
                     name=name,
                     description=description or f"Self-scheduled by agent: {name}",

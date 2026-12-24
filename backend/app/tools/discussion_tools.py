@@ -5,6 +5,7 @@ import logging
 
 from langchain_core.tools import tool
 
+from app.core.execution_profile import refuses_private_agent
 from app.db.session import async_session_factory
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,9 @@ def create_discussion_tools(agent_id: str):
                     select(Agent).where(Agent.name.ilike(name))
                 )
                 agent = result.scalars().first()
+                if agent and refuses_private_agent(agent):
+                    return json.dumps({"error": f"{agent.name} keeps its data on this Mac, and this discussion "
+                                                "would reach a cloud model."})
                 if agent:
                     participant_ids.append(agent.id)
                 else:

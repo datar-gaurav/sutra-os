@@ -12,6 +12,7 @@ def _utcnow() -> datetime:
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.execution_profile import in_open_turn
 from app.db.session import async_session_factory
 from app.models.evolve import (
     EvolveRun,
@@ -24,6 +25,7 @@ from app.models.evolve import (
 logger = logging.getLogger(__name__)
 
 
+@in_open_turn
 async def run_daily_analysis() -> EvolveRun:
     """Analyze platform health, errors, and performance. Generate suggestions."""
     async with async_session_factory() as db:
@@ -135,6 +137,7 @@ async def run_daily_analysis() -> EvolveRun:
     return run
 
 
+@in_open_turn
 async def run_competitor_monitor() -> EvolveRun:
     """Monitor competitor repos for new releases and generate gap analysis."""
     async with async_session_factory() as db:
@@ -241,7 +244,7 @@ If no suggestions, output an empty array [].
 Be specific and actionable. Focus on real issues found in the data."""
 
     try:
-        llm = llm_registry.get_chat_model(provider="groq", model="qwen/qwen3-32b", temperature=0.3)
+        llm = llm_registry.get_chat_model(provider="groq", model="qwen/qwen3.8-27b", temperature=0.3)
         response = await llm.ainvoke(prompt)
         content = response.content if hasattr(response, "content") else str(response)
 
@@ -338,7 +341,7 @@ async def execute_evolve_action(suggestion_id: str) -> None:
                     description=suggestion.description,
                     repo_url=config.get("repo_url", ""),
                     llm_provider=config.get("llm_provider", "groq"),
-                    llm_model=config.get("llm_model", "qwen/qwen3-32b"),
+                    llm_model=config.get("llm_model", "qwen/qwen3.8-27b"),
                 )
                 db.add(forge)
                 await db.flush()

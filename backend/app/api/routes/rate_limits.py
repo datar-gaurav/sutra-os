@@ -128,6 +128,8 @@ async def get_live_usage(db: AsyncSession = Depends(get_db)):
                 "rpd": limit.requests_per_day,
                 "tpm": limit.tokens_per_minute,
                 "tpd": limit.tokens_per_day,
+                "itpm": limit.input_tokens_per_minute,
+                "otpm": limit.output_tokens_per_minute,
             },
             "current": usage,
         })

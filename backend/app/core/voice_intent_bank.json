@@ -1,0 +1,121 @@
+{
+ "examples": {
+  "running": [
+   "Which of my tasks are going right now?",
+   "Can you tell me what's currently in progress?",
+   "Anything still churning away?",
+   "Are any tasks underway?",
+   "What all is running currently?",
+   "Tell me what is in process now",
+   "आत्ता काय काय सुरू आहे?",
+   "abhi kaunse tasks chal rahe hain?",
+   "background madhe kaay chalu aahe?"
+  ],
+  "needs_me": [
+   "Is anything blocked on me?",
+   "Any approvals waiting on my side?",
+   "Anyone waiting for a reply from me?",
+   "Did any task stop to ask me a question?",
+   "Anything is waiting on me?",
+   "Somebody is waiting for my reply, no?",
+   "माझ्या उत्तराची कोणाला वाट आहे का?",
+   "मला काही उत्तर द्यायचं आहे का?",
+   "mujhe kis cheez ka jawab dena hai?",
+   "koi approval pending hai kya mere side se?"
+  ],
+  "attention": [
+   "What's on top of my to-do list?",
+   "Anything urgent I'm missing?",
+   "Which tasks are late?",
+   "Is there anything I've been forgetting?",
+   "What all is pending on me today?",
+   "What I should do first?",
+   "Tell me my top priorities only",
+   "माझ्या यादीत सर्वात वर काय आहे?",
+   "सर्वात महत्त्वाचं काम कोणतं आहे?",
+   "aaj sabse zaroori kaam kya hai?",
+   "aaj mala kaay karaycha aahe, priorities sang"
+  ],
+  "briefing": [
+   "Catch me up on everything",
+   "Can I get my daily summary?",
+   "Run me through the morning briefing",
+   "Give me the evening wrap-up",
+   "Give me a quick summary of everything, yaar",
+   "Tell me the overall status",
+   "सकाळचा आढावा दे",
+   "mera morning briefing de do",
+   "sab kuch short mein bata do"
+  ],
+  "day": [
+   "How busy am I today?",
+   "Am I free this afternoon?",
+   "Walk me through today's meetings",
+   "Do I have a lot on today?",
+   "What is there today in my calendar?",
+   "Today what all meetings are there?",
+   "आज माझं वेळापत्रक काय आहे?",
+   "आजचा दिवस कसा आहे?",
+   "aaj kaay kaay meetings aahet?",
+   "majha aajcha calendar kay sangto?"
+  ],
+  "tomorrow": [
+   "What's on the calendar for tomorrow?",
+   "How does tomorrow shape up?",
+   "Is tomorrow busy?",
+   "Anything scheduled for tomorrow morning?",
+   "Tomorrow what all is scheduled?",
+   "Tomorrow is free or busy?",
+   "उद्याचं वेळापत्रक सांग",
+   "udya kay kay aahe calendar madhe?",
+   "udya majhya meetings aahet ka"
+  ],
+  "next_meeting": [
+   "What's my next call?",
+   "What meeting is coming up?",
+   "Who am I meeting next?",
+   "Do I have a meeting soon?",
+   "Any meeting is there after this?",
+   "Next meeting is at what time?",
+   "माझी पुढची मीटिंग कधी आहे?",
+   "आता पुढे कोणती मीटिंग आहे?",
+   "majhi pudhchi meeting kadhi aahe?",
+   "next call kadhi aahe majhi"
+  ],
+  "prepare": [
+   "Help me get ready for my next meeting",
+   "What do I need to know before my next meeting?",
+   "What should I review before the next meeting?",
+   "Help me to prepare for upcoming meeting",
+   "pudhchya meeting sathi mala prepare kar"
+  ]
+ },
+ "general": [
+  "Play some music",
+  "What time is it in Tokyo?",
+  "Set a timer for ten minutes",
+  "What's the capital of Australia?",
+  "Write a short poem about rain",
+  "Remind me to call mom at six",
+  "Send a message to Priya",
+  "Turn the volume down",
+  "Explain how a transformer model works",
+  "Open Safari and search for flights",
+  "Is it going to rain this weekend?",
+  "What's a good name for a dog?",
+  "What meeting software should we use for a team of fifty?",
+  "My day was exhausting, I just want to rest",
+  "Tomorrow never dies is a great film, right?",
+  "How do I prepare for a job interview?",
+  "Is a briefing different from a debrief?",
+  "Who is waiting for Godot about?",
+  "What's urgent care and when should I go?",
+  "आज हवामान कसे आहे?",
+  "चहा कसा बनवायचा?",
+  "गाणं लाव",
+  "उद्या पाऊस पडेल का?",
+  "kal ka mausam kaisa rahega?",
+  "mumbai ka time kya hua?",
+  "ek chai recipe bata"
+ ]
+}

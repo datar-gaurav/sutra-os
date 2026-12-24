@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import httpx
 from sqlalchemy import select
 
+from app.core.execution_profile import agents_are_private, is_local_url, is_private, profile_scope
 from app.db.session import async_session_factory
 from app.models.webhook import DeliveryStatus, WebhookDelivery, WebhookSubscription
 
@@ -53,6 +54,17 @@ async def dispatch_event(
     if not matching:
         return
 
+    agent_id = agent_id or payload.get("agent_id")
+    async with async_session_factory() as db:
+        private = is_private() or await agents_are_private(db, [agent_id] if agent_id else None)
+    if private:
+        matching = [s for s in matching if is_local_url(s.url)]
+        # Alert context can quote conversations.
+        payload = {k: v for k, v in payload.items() if k != "context"}
+        if not matching:
+            logger.info("Webhook %s not sent: private_local allows local URLs only", event_type)
+            return
+
     envelope = {
         "event": event_type,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -61,8 +73,9 @@ async def dispatch_event(
     if agent_id:
         envelope["agent_id"] = agent_id
 
-    tasks = [_deliver(sub, event_type, envelope) for sub in matching]
-    await asyncio.gather(*tasks, return_exceptions=True)
+    with profile_scope(private):
+        tasks = [_deliver(sub, event_type, envelope) for sub in matching]
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _matches(sub: WebhookSubscription, event_type: str, agent_id: str | None) -> bool:
@@ -78,6 +91,14 @@ def _matches(sub: WebhookSubscription, event_type: str, agent_id: str | None) ->
 
 async def _deliver(sub: WebhookSubscription, event_type: str, envelope: dict) -> None:
     """POST the envelope to a single subscription URL and record the delivery."""
+    from app.core import action_policy, service_permissions
+
+    try:
+        state = await service_permissions.require(
+            f"webhook:{sub.id}", service_permissions.webhook_definition(sub), name="webhook", kind=action_policy.EXTERNAL)
+    except service_permissions.NotPermitted as e:
+        logger.warning("Webhook %s not sent: %s", sub.id, e)
+        return
     body = json.dumps(envelope, default=str)
     headers = {"Content-Type": "application/json", "X-Sutra-Event": event_type}
 
@@ -101,7 +122,8 @@ async def _deliver(sub: WebhookSubscription, event_type: str, envelope: dict) ->
     error: str | None = None
 
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=True) as client:
+        # A redirect leads to an address that nobody permitted.
+        async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=state == service_permissions.AUDITED) as client:
             resp = await client.post(sub.url, content=body, headers=headers)
             response_status = resp.status_code
             response_body = resp.text[:2000]

@@ -5,7 +5,7 @@ import enum
 from sqlalchemy import Boolean, Enum, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, TimestampMixin, generate_uuid
+from app.models.base import Base, PrivateMixin, TimestampMixin, generate_uuid
 
 
 class ErrorSeverity(str, enum.Enum):
@@ -16,7 +16,7 @@ class ErrorSeverity(str, enum.Enum):
     critical = "critical"
 
 
-class ErrorLog(Base, TimestampMixin):
+class ErrorLog(Base, TimestampMixin, PrivateMixin):
     """Persistent record of platform errors visible to the Evolve agent."""
 
     __tablename__ = "error_logs"

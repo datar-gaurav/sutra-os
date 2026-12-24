@@ -77,6 +77,9 @@ export interface ModelRateLimit {
     requests_per_day: number | null;
     tokens_per_minute: number | null;
     tokens_per_day: number | null;
+    max_output_tokens: number | null;
+    input_tokens_per_minute: number | null;
+    output_tokens_per_minute: number | null;
     refresh_interval_hours: number;
     created_at: string;
     updated_at: string;
@@ -242,6 +245,7 @@ export interface ChatMessage {
     role: "user" | "assistant" | "system" | "tool";
     content: string;
     tool_calls: any | null;
+    model?: ReplyModel;
     created_at: string;
 }
 
@@ -649,6 +653,11 @@ export const chatApi = {
             method: "DELETE",
         }),
 
+    /** Conversations shown in Powerdial. Null while that is turned off (ACTIVITY_API_ENABLED). */
+    linked: () => apiFetch<string[]>("/api/activity/links").catch(() => null),
+    link: (conversationId: string, on: boolean) =>
+        apiFetch<void>(`/api/activity/links/${conversationId}`, { method: on ? "PUT" : "DELETE" }),
+
     dailyUsage: (agentId: string) =>
         apiFetch<AgentDailyUsage>(`/api/chat/usage/${agentId}`),
 
@@ -856,6 +865,38 @@ export interface SystemSettingSchema {
     is_overridden: boolean;
     min?: number;
     max?: number;
+}
+
+export interface DefaultAgent {
+    agent_id: string;
+    name: string;
+    running: boolean;
+    private: boolean;
+    provider: string;
+    model: string;
+    purpose: string | null;
+}
+
+export interface AssistantDefaults {
+    typed: DefaultAgent | null;
+    voice: DefaultAgent | null;
+    voice_cloud_allowed: boolean;
+    choices: Record<"typed" | "voice", { local: DefaultAgent | null; cloud: DefaultAgent | null }>;
+}
+
+export const assistantApi = {
+    get: () => apiFetch<AssistantDefaults>("/api/assistant/defaults"),
+    set: (update: { typed_agent_id?: string; voice_agent_id?: string; voice_cloud_allowed?: boolean; typed_where?: "local" | "cloud"; voice_where?: "local" | "cloud" }) =>
+        apiFetch<AssistantDefaults>("/api/assistant/defaults", { method: "PUT", body: JSON.stringify(update) }),
+};
+
+/** The model that wrote a reply. `instead_of` is set if it wasn't the agent's first choice. */
+export interface ReplyModel {
+    provider: string;
+    model: string;
+    local: boolean;
+    instead_of?: { provider: string; model: string };
+    reason?: string;
 }
 
 export const systemSettingsApi = {
@@ -1470,6 +1511,161 @@ export const mcpServersApi = {
         apiFetch<{ message: string; status: string }>(`/api/mcp-servers/${id}/stop`, { method: "POST" }),
 };
 
+// ─── Approval of single actions (backend/app/core/action_approvals.py) ───────
+
+export interface ActionApproval {
+    id: string;
+    run_id: string;
+    agent_id: string;
+    tool: string;
+    kind: string;
+    touch_id: boolean;
+    target: string | null;
+    arguments: Record<string, unknown> | null;
+    arguments_hidden: boolean;
+    already_used: string[];
+    digest: string;
+    expires_at: string;
+    created_at: string;
+}
+
+export interface ApprovalDevice {
+    id: string;
+    name: string;
+    status: "pending" | "active" | "revoked";
+    last_used_at: string | null;
+}
+
+export const actionApprovalsApi = {
+    list: () => apiFetch<ActionApproval[]>("/api/action-approvals/"),
+    // The digest of what was on screen, so nothing else can be approved.
+    decide: (shown: ActionApproval, approve: boolean) =>
+        apiFetch<ActionApproval>(`/api/action-approvals/${shown.id}/decide`, {
+            method: "POST", body: JSON.stringify({ approve, digest: shown.digest }),
+        }),
+    devices: () => apiFetch<ApprovalDevice[]>("/api/action-approvals/devices"),
+    confirmDevice: (id: string, code: string) =>
+        apiFetch<ApprovalDevice>(`/api/action-approvals/devices/${id}/confirm`, {
+            method: "POST", body: JSON.stringify({ code }),
+        }),
+    // Only while requests to Mac apps are on (DESKTOP_MODE).
+    desktopKey: () => apiFetch<{ code: string }>("/api/desktop/key"),
+    removeDevice: (id: string) =>
+        apiFetch<ApprovalDevice>(`/api/action-approvals/devices/${id}`, { method: "DELETE" }),
+};
+
+// ─── Authorization dashboard (backend/app/api/routes/authorization.py) ───────
+
+export type Outcome = "allowed" | "audited" | "asked" | "approved" | "rejected" | "expired" | "refused" | "unknown";
+
+export interface AuthorizationSummary {
+    mode: string;
+    days: number;
+    totals: Record<Outcome, number>;
+    now: { actions_pending: number; requests_pending: number; outcomes_unknown: number; services_waiting: number };
+    tools: ({ tool: string; kind: string } & Record<Outcome, number>)[];
+}
+
+export interface Service {
+    subject: string;
+    name: string;
+    does: string;
+    active: boolean;
+    state: "permitted" | "waiting" | "audited";
+    digest: string;
+}
+
+export const authorizationApi = {
+    summary: (days: number) => apiFetch<AuthorizationSummary>(`/api/authorization/summary?days=${days}`),
+    services: () => apiFetch<Service[]>("/api/authorization/services"),
+    // The digest of what was on screen, so nothing else can be permitted.
+    permit: (shown: Service) => apiFetch<unknown>(
+        `/api/authorization/services/${encodeURIComponent(shown.subject)}/permit?digest=${shown.digest}`, { method: "POST" }),
+    revoke: (shown: Service) => apiFetch<unknown>(
+        `/api/authorization/services/${encodeURIComponent(shown.subject)}/revoke`, { method: "POST" }),
+};
+
+// ─── Automations (backend/app/api/routes/automations.py) ─────────────────────
+
+export interface AutomationRun {
+    id: string;
+    kind: "job" | "workflow" | "trigger" | "checkin" | "review";
+    name: string;
+    status: "queued" | "running" | "waiting" | "waiting_gate" | "succeeded" | "failed" | "cancelled" | "outcome_unknown";
+    private: boolean;
+    error: string | null;
+    created_at: string;
+    finished_at: string | null;
+    approvals: number;
+    unknown: { id: string; tool: string; arguments: Record<string, unknown> | null }[];
+}
+
+export const automationsApi = {
+    list: () => apiFetch<AutomationRun[]>("/api/automations/"),
+    cancel: (id: string) => apiFetch<AutomationRun>(`/api/automations/${id}/cancel`, { method: "POST" }),
+    settle: (id: string, effect: string, outcome: "applied" | "not_applied") => apiFetch<unknown>(
+        `/api/automations/${id}/effects/${effect}/settle`, { method: "POST", body: JSON.stringify({ outcome }) }),
+};
+
+// ─── Suggestions, in shadow mode ─────────────────────────────────────────────
+
+export type SuggestionAnswer = "useful_now" | "useful_later" | "known" | "not_useful" | "never";
+interface FormulaResult { score: number; at: string | null; held: string | null }
+export interface Suggestion {
+    id: string; rule: string; text: string; at: string; over: boolean; answer: SuggestionAnswer | null;
+    /** Only once it is rated. */
+    why?: { parts: Record<"urgency" | "importance" | "confidence" | "feedback", number>; product: FormulaResult; weighted: FormulaResult };
+}
+interface FormulaReport {
+    interruptions: number; rated: number; useful: number; usefulness: number | null; effectiveness: number | null;
+    dismissed: number; duplicates: number; missed: number; separation: number | null;
+}
+export interface ProactiveReport {
+    days: number; suggestions: number; unrated: number; reported_missed: number;
+    formulas: Record<"product" | "weighted", FormulaReport>; goal_met: Record<"product" | "weighted", boolean>;
+    goal: { days: number; usefulness: number; rated: number };
+    sources: { source: string; state: "ok" | "silent" | "failing" | "never"; ok_at: string | null; error: string | null; reports: number; active_signals: number }[];
+    activity: { day: string; looks: number; new: number; rated: number; product: number; weighted: number }[];
+}
+export interface WeeklyCounts {
+    sources: string[]; excluded_workspaces: number; kept_days: number;
+    patterns: Record<string, { week: string; occurrences: number; opportunities: number; rate: number | null }[]>;
+}
+
+export const proactiveApi = {
+    suggestions: () => apiFetch<Suggestion[]>("/api/proactive/suggestions"),
+    report: () => apiFetch<ProactiveReport>("/api/proactive/report"),
+    answer: (id: string, answer: SuggestionAnswer | null) =>
+        apiFetch<Suggestion>(`/api/proactive/suggestions/${id}/answer`, { method: "PUT", body: JSON.stringify({ answer }) }),
+    counts: () => apiFetch<WeeklyCounts>("/api/proactive/counts"),
+    deleteCounts: () => apiFetch<void>("/api/proactive/counts", { method: "DELETE" }),
+    missed: (note: string) => apiFetch<object>("/api/proactive/missed", { method: "POST", body: JSON.stringify({ note }) }),
+};
+
+// ─── Repository reviews ──────────────────────────────────────────────────────
+
+export interface Review {
+    id: string;
+    repo: string;
+    sha: string;
+    state: "waiting" | "testing" | "tested" | "done" | "failed" | "cancelled";
+    result: "passed" | "failed" | "flaky" | "inconclusive" | "could_not_run" | null;
+    error: string | null;
+    created_at: string;
+    report: string | null;
+    evidence?: { command?: string[]; exit_code?: number | null; output?: string; tools?: Record<string, string> };
+}
+
+export interface ReviewRepository { name: string; sha: string; subject: string; branch: string }
+
+export const reviewsApi = {
+    list: () => apiFetch<Review[]>("/api/reviews/"),
+    get: (id: string) => apiFetch<Review>(`/api/reviews/${id}`),
+    repositories: () => apiFetch<ReviewRepository[]>("/api/reviews/repositories"),
+    start: (repo: string, sha: string) => apiFetch<Review>("/api/reviews/", { method: "POST", body: JSON.stringify({ repo, sha }) }),
+    cancel: (id: string) => apiFetch<Review>(`/api/reviews/${id}/cancel`, { method: "POST" }),
+};
+
 // ─── Approval Request Types & API ────────────────────────────────────────────
 
 export type ApprovalCategory = "financial" | "external" | "destructive" | "strategic" | "general";
@@ -1580,6 +1776,7 @@ export interface Job {
     notify_telegram_chat_id: string | null;
     last_run_at: string | null;
     last_run_status: string | null;
+    permission: "not_needed" | "permitted" | "waiting" | "audited";
     created_at: string;
 }
 
@@ -2461,6 +2658,7 @@ export interface ApiKey {
     name: string;
     key_prefix: string;
     is_active: boolean;
+    can_approve: boolean;  // a person decides on the screen that uses this key
     last_used_at: string | null;
     expires_at: string | null;
     created_at: string;
@@ -2476,6 +2674,8 @@ export const apiKeysApi = {
         apiFetch<ApiKeyCreated>("/api/auth/api-keys", { method: "POST", body: JSON.stringify(data) }),
     revoke: (id: string) =>
         apiFetch<void>(`/api/auth/api-keys/${id}`, { method: "DELETE" }),
+    setCanApprove: (id: string, can_approve: boolean) =>
+        apiFetch<ApiKey>(`/api/auth/api-keys/${id}`, { method: "PATCH", body: JSON.stringify({ can_approve }) }),
 };
 
 

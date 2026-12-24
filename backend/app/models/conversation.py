@@ -1,12 +1,12 @@
 """Conversation and message models for agent chat history."""
 
-from sqlalchemy import ForeignKey, JSON, String, Text
+from sqlalchemy import Boolean, ForeignKey, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from .base import Base, TimestampMixin, generate_uuid
+from .base import Base, PrivateMixin, TimestampMixin, generate_uuid
 
 
-class Conversation(Base, TimestampMixin):
+class Conversation(Base, TimestampMixin, PrivateMixin):
     """A conversation thread with an agent."""
 
     __tablename__ = "conversations"
@@ -21,6 +21,8 @@ class Conversation(Base, TimestampMixin):
     )  # ui, slack, api
     source_id: Mapped[str] = mapped_column(String(100), nullable=True)  # e.g. Slack thread_ts
     project_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # Holds text that another agent wrote. From then on its actions need approval and nothing is remembered from it.
+    untrusted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="conversation", cascade="all, delete-orphan", order_by="Message.created_at"

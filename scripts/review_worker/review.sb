@@ -1,0 +1,39 @@
+(version 1)
+; What a commit's tests may do. Everything else is refused. The worker fills in @...@.
+(deny default)
+(import "system.sb")
+(allow process-fork)
+(allow process-exec)
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+(allow file-read-metadata)
+
+(allow file-read*
+  (literal "/")
+  (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System")
+  (subpath "/Library/Developer") (subpath "/Library/Frameworks") (subpath "/Library/Apple")
+  (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone") (subpath "/private/var/select")
+  (literal "/private/etc/hosts") (literal "/private/etc/localtime") (literal "/private/etc/protocols")
+  (literal "/private/etc/services") (literal "/private/etc/passwd") (literal "/private/etc/group")
+  (literal "/private/etc/resolv.conf") (literal "/private/etc/shells")
+  (literal "/private/etc/apache2/mime.types")
+  (subpath "/private/etc/ssl")
+  (subpath "/opt/homebrew"))
+; Homebrew keeps databases, logs and passwords here.
+(deny file-read* (subpath "/opt/homebrew/var"))
+@READ@
+; How the worker recognizes the processes of this sandbox.
+(allow file-read* (literal "@MARK@"))
+
+(allow file-read* file-write* (subpath "@WORK@"))
+(allow file-read* file-write-data
+  (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (subpath "/dev/fd"))
+(allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+(allow file-ioctl (literal "/dev/null") (literal "/dev/tty"))
+
+; Postgres for a review runs in here as well.
+(allow ipc-posix-shm* ipc-sysv-shm ipc-sysv-sem)
+
+; No TCP or UDP at all, not even on this Mac: for macOS, "localhost" is every address of this Mac, so a rule
+; for it would let the local network in, and the tests out to your services. Tests that need it run in a container.
+(allow network* (subpath "@WORK@"))

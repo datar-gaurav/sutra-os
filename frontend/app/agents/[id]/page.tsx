@@ -265,7 +265,6 @@ export default function AgentDetailPage() {
     const [telegramEnabled, setTelegramEnabled] = useState(false);
     const [onlineNotificationEnabled, setOnlineNotificationEnabled] = useState(false);
     // Autonomy controls
-    const [autoApproveBelow, setAutoApproveBelow] = useState<string>("");
     const [maxToolCallsPerRun, setMaxToolCallsPerRun] = useState(0);
     const [maxTokensPerDay, setMaxTokensPerDay] = useState(0);
     // Voice
@@ -313,7 +312,6 @@ export default function AgentDetailPage() {
                 setTelegramChatId(agentData.telegram_chat_id || "");
                 setTelegramEnabled(agentData.telegram_enabled || false);
                 setOnlineNotificationEnabled(agentData.online_notification_enabled || false);
-                setAutoApproveBelow(agentData.auto_approve_below || "");
                 setMaxToolCallsPerRun(agentData.max_tool_calls_per_run || 0);
                 setMaxTokensPerDay(agentData.max_tokens_per_day || 0);
                 setVoiceEnabled(agentData.voice_enabled || false);
@@ -445,7 +443,6 @@ export default function AgentDetailPage() {
                 telegram_chat_id: telegramChatId || null,
                 telegram_enabled: telegramEnabled,
                 online_notification_enabled: onlineNotificationEnabled,
-                auto_approve_below: autoApproveBelow || null,
                 max_tool_calls_per_run: maxToolCallsPerRun,
                 max_tokens_per_day: maxTokensPerDay,
                 voice_enabled: voiceEnabled,
@@ -892,23 +889,6 @@ export default function AgentDetailPage() {
                     <p className="text-xs text-gray-500">Configure how independently this agent can operate.</p>
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">
-                                Auto-Approve Below
-                            </label>
-                            <select
-                                value={autoApproveBelow}
-                                onChange={(e) => setAutoApproveBelow(e.target.value)}
-                                className="input"
-                            >
-                                <option value="">Disabled (all approvals require human)</option>
-                                <option value="low">Low risk only</option>
-                                <option value="medium">Low + Medium risk</option>
-                            </select>
-                            <p className="text-xs text-gray-500 mt-1">
-                                Actions at or below this risk level proceed without human sign-off. High and critical always require approval.
-                            </p>
-                        </div>
                         <div>
                             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">
                                 Max Tool Calls / Run

@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import (
-    ApiKeyCreate, ApiKeyCreatedResponse, ApiKeyResponse,
+    ApiKeyCreate, ApiKeyCreatedResponse, ApiKeyResponse, ApiKeyUpdate,
     LogoutRequest, RefreshRequest, TokenResponse, UserCreate, UserLogin, UserResponse,
 )
 from app.config import settings
@@ -20,6 +20,7 @@ from app.core.security import (
     decode_refresh_token,
     decode_token,
     get_current_user,
+    require_session,
     hash_password,
     verify_password,
 )
@@ -158,7 +159,7 @@ async def get_me(current_user: User = Depends(get_current_user)):
 async def create_api_key(
     data: ApiKeyCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_session),
 ):
     """Generate a new API key for the current user. The full key is shown only once."""
     raw_key = "sk-sutra_" + os.urandom(24).hex()
@@ -175,6 +176,7 @@ async def create_api_key(
         key_hash=key_hash,
         key_prefix=key_prefix,
         expires_at=expires_at,
+        can_approve=data.can_approve,
     )
     db.add(api_key)
     await db.commit()
@@ -188,8 +190,26 @@ async def create_api_key(
         last_used_at=api_key.last_used_at,
         expires_at=api_key.expires_at,
         created_at=api_key.created_at,
+        can_approve=api_key.can_approve,
         key=raw_key,
     )
+
+
+@router.patch("/api-keys/{key_id}", response_model=ApiKeyResponse)
+async def change_api_key(
+    key_id: str,
+    data: ApiKeyUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_session),
+):
+    """Say whether a person decides on the screen that uses this key, such as Powerdial."""
+    api_key = await db.get(ApiKey, key_id)
+    if not api_key or api_key.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="API key not found")
+    api_key.can_approve = data.can_approve
+    await db.commit()
+    await db.refresh(api_key)
+    return api_key
 
 
 @router.get("/api-keys", response_model=list[ApiKeyResponse])
