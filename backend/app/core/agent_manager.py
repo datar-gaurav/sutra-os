@@ -93,6 +93,24 @@ class AgentManager:
         await self.stop_agent(agent_id)
         return await self.start_agent(agent_config)
 
+    async def refresh_agent(self, agent_config: dict) -> bool:
+        """Give a running agent its saved settings, without the stop, notice or closed browsers of a restart.
+
+        A turn under way keeps the model it started with; the next one uses the new settings.
+        """
+        agent_id = agent_config["id"]
+        async with self._get_lock(agent_id):
+            entry = self._running_agents.get(agent_id)
+            if entry is None:
+                return False
+            try:
+                shell = build_agent_shell(agent_config)
+            except Exception as e:
+                logger.error(f"Agent '{agent_config.get('name')}' keeps its old settings until a restart: {e}")
+                return False
+            entry.update(shell=shell, config=agent_config)
+            return True
+
     def get_shell(self, agent_id: str) -> AgentShell | None:
         entry = self._running_agents.get(agent_id)
         return entry.get("shell") if entry else None

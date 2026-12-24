@@ -220,6 +220,9 @@ async def update_agent(
 
     await db.flush()
     await db.refresh(agent)
+    if running is not None:
+        # The rest too (purpose, model, prompt, tools): saved settings must be the ones in use.
+        await agent_manager.refresh_agent(agent_manager.config_of(agent))
     await record_audit(
         db, action="agent.update", actor_id=current_user.id,
         resource_type="agent", resource_id=agent_id,

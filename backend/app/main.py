@@ -504,7 +504,7 @@ async def lifespan(app: FastAPI):
             else:
                 existing_ink.description = "Expert email triage assistant. Prioritizes unread messages, handles junk/unsubscribes, and drafts responses via Telegram."
                 existing_ink.system_prompt = ink_prompt
-                existing_ink.enabled_tools = ink_tools
+                # Its tools stay as saved: tools added by the user (Smart Organizer) must survive a restart.
                 await db.commit()
         logger.info("✅ Ink agent seeded.")
     except Exception as e:
