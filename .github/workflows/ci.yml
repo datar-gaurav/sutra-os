@@ -55,9 +55,14 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
+          cache-dependency-path: backend/requirements.lock
 
+      # The locked versions first, as in the Docker image: tests then cover what is shipped,
+      # and a new release of a library can't break them. The second step adds only what is missing.
       - name: Install
-        run: pip install -e ".[dev]"
+        run: |
+          pip install --require-hashes -r requirements.lock
+          pip install -e ".[dev]"
 
       # Tests gate this job. Ruff runs below but is advisory: the backend
       # currently has ~1750 pre-existing lint errors, so enforcing it here
