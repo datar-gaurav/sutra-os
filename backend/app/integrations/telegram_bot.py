@@ -1,6 +1,7 @@
 """Telegram Bot integration using python-telegram-bot."""
 import hashlib
 import logging
+import os
 import re
 import asyncio
 from typing import Any
@@ -9,11 +10,13 @@ from datetime import datetime, timezone
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     ApplicationBuilder,
+    ApplicationHandlerStop,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     ConversationHandler,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -58,6 +61,31 @@ async def get_telegram_bot_token() -> str:
         pass
     return _usable(settings.telegram_bot_token)
 
+
+async def _allowed_chat_id() -> str:
+    """The only chat the bot listens to: TELEGRAM_DEFAULT_CHAT_ID, from Settings first, then the environment."""
+    try:
+        from app.core.vault import decrypt_secret
+        from app.models.env_var import EnvVar
+        async with async_session_factory() as db:
+            row = await db.get(EnvVar, "TELEGRAM_DEFAULT_CHAT_ID")
+            if row and row.value:
+                return (decrypt_secret(row.value) if row.is_secret else row.value).strip()
+    except Exception as e:
+        logger.warning("Could not read the Telegram chat ID from Settings: %s", type(e).__name__)
+    return (os.environ.get("TELEGRAM_DEFAULT_CHAT_ID", "") or settings.telegram_default_chat_id).strip()
+
+
+async def only_allowed_chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Runs before every other handler and drops updates from any other chat. Without a chat ID, all are dropped."""
+    chat_id = str(update.effective_chat.id) if update.effective_chat else ""
+    allowed = await _allowed_chat_id()
+    if not allowed or chat_id != allowed:
+        logger.warning("Ignored a Telegram update from chat %s: only TELEGRAM_DEFAULT_CHAT_ID is answered.",
+                       chat_id or "unknown")
+        raise ApplicationHandlerStop
+
+
 def escape_markdown(text: str | Any) -> str:
     """Escape Telegram MarkdownV2 special characters.
     The following characters must be escaped: _ * [ ] ( ) ~ ` > # + - = | { } . !
@@ -85,7 +113,11 @@ def _find_agent_by_name(name: str) -> tuple[str | None, str | None]:
 
 
 async def _find_agent_by_chat_id(chat_id: str) -> tuple[str | None, str | None]:
-    """Find a running agent whose telegram_chat_id matches this chat. Returns (agent_id, agent_name)."""
+    """Find the running agent linked to this chat. Returns (agent_id, agent_name).
+
+    Several agents may share a chat for their notifications. Then Dash answers if it is one of them;
+    otherwise none is picked here and the caller falls back to the default agent.
+    """
     from app.models.agent import Agent
     async with async_session_factory() as db:
         result = await db.execute(
@@ -94,10 +126,10 @@ async def _find_agent_by_chat_id(chat_id: str) -> tuple[str | None, str | None]:
                 Agent.telegram_enabled == True,  # noqa: E712
             )
         )
-        agent = result.scalar_one_or_none()
-        if agent and agent_manager.is_running(agent.id):
-            return agent.id, agent.name
-    return None, None
+        linked = [a for a in result.scalars().all() if agent_manager.is_running(a.id)]
+    if len(linked) > 1:
+        linked = [a for a in linked if a.name.lower() == "dash"]
+    return (linked[0].id, linked[0].name) if linked else (None, None)
 
 def _get_default_agent() -> tuple[str | None, str | None]:
     """Get the default agent (prioritizing 'Dash', else the first running agent). Returns (agent_id, agent_name)."""
@@ -432,17 +464,20 @@ async def connect_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"❌ Agent '{safe}' not found\\. Use `/agents` to list available agents\\.", parse_mode="MarkdownV2")
         return
 
-    # Check if another agent already uses this chat_id
-    existing_id, existing_name = await _find_agent_by_chat_id(chat_id)
-    if existing_id and existing_id != agent_id:
-        # Unlink the old agent
-        from app.models.agent import Agent
-        async with async_session_factory() as db:
-            old_agent = await db.get(Agent, existing_id)
-            if old_agent:
-                old_agent.telegram_chat_id = None
-                old_agent.telegram_enabled = False
-                await db.commit()
+    # Unlink every other agent that answers in this chat
+    from app.models.agent import Agent
+    async with async_session_factory() as db:
+        others = await db.execute(
+            select(Agent).where(
+                Agent.telegram_chat_id == chat_id,
+                Agent.telegram_enabled == True,  # noqa: E712
+                Agent.id != agent_id,
+            )
+        )
+        for old_agent in others.scalars().all():
+            old_agent.telegram_chat_id = None
+            old_agent.telegram_enabled = False
+        await db.commit()
 
     # Link agent to this chat
     from app.models.agent import Agent
@@ -1412,6 +1447,9 @@ async def start_telegram_bot():
             fallbacks=[],
             per_chat=True,
         )
+
+        # Before all other groups: only the user's own chat gets any further
+        _application.add_handler(TypeHandler(Update, only_allowed_chat), group=-1)
 
         # Add handlers
         _application.add_handler(CommandHandler("start", start_handler))
